@@ -1,4 +1,4 @@
-g"""Ultralytics YOLOv8-Nano and YOLOv10-Nano Detector Wrapper.
+"""Ultralytics YOLOv8-Nano and YOLOv10-Nano Detector Wrapper.
 
 No external repository cloning is needed. Uses the official `ultralytics` package
 to fine-tune and run inference with both `yolov10n` (Pipeline 1) and `yolov8n` (Pipeline 2).
@@ -96,7 +96,7 @@ class YoloDetector(BaseDetector):
         seed: int = 42,
         epochs: int = 50,
         imgsz: int = 640,
-        batch: int = 16,
+        batch: int = 32,
         output_dir: str | Path = "checkpoints",
         device: Optional[str] = None,
     ) -> Path:
