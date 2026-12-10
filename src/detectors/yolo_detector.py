@@ -26,11 +26,13 @@ class YoloDetector(BaseDetector):
         weights_path: str | Path = "yolov10n.pt",
         fallback_pretrained: str = "yolov10n.pt",
         device: Optional[str] = None,
+        imgsz: int = 1280,
     ):
         from ultralytics import YOLO
         import torch
 
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.imgsz = imgsz
         weights = Path(weights_path)
         if weights.exists():
             self.model_path = str(weights)
@@ -54,6 +56,7 @@ class YoloDetector(BaseDetector):
         results = self.model.predict(
             source=image_bgr,
             conf=conf_thresh,
+            imgsz=self.imgsz,
             device=self.device,
             verbose=False,
         )
@@ -94,8 +97,8 @@ class YoloDetector(BaseDetector):
         model_variant: str,
         data_yaml: str | Path,
         seed: int = 42,
-        epochs: int = 50,
-        imgsz: int = 640,
+        epochs: int = 60,
+        imgsz: int = 1280,
         batch: int = 16,
         output_dir: str | Path = "checkpoints",
         device: Optional[str] = None,
@@ -118,6 +121,9 @@ class YoloDetector(BaseDetector):
             batch=batch,
             seed=seed,
             deterministic=True,
+            cos_lr=True,
+            close_mosaic=15,
+            patience=15,
             device=resolved_device,
             project="runs/detect",
             name=run_name,

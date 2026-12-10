@@ -32,8 +32,8 @@ def main() -> None:
         help="Random seeds for multi-run variability reporting",
     )
     parser.add_argument("--data-yaml", type=str, default="configs/kitti_yolo.yaml", help="Ultralytics data YAML")
-    parser.add_argument("--epochs", type=int, default=50, help="Number of training epochs")
-    parser.add_argument("--imgsz", type=int, default=640, help="Training image size")
+    parser.add_argument("--epochs", type=int, default=60, help="Number of training epochs")
+    parser.add_argument("--imgsz", type=int, default=1280, help="Training image size")
     parser.add_argument("--batch", type=int, default=16, help="Batch size")
     parser.add_argument("--device", type=str, default=None, help="Device ('0' for GPU, 'cpu' for CPU)")
     args = parser.parse_args()

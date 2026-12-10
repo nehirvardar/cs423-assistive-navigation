@@ -90,7 +90,19 @@ def main() -> None:
     if not args.skip_velodyne:
         components.append("velodyne")
 
+    already_extracted_checks = {
+        "calib": lambda: len(list((raw_root / "training" / "calib").glob("*.txt"))) == 7481,
+        "label_2": lambda: len(list((raw_root / "training" / "label_2").glob("*.txt"))) == 7481,
+        "devkit": lambda: (raw_root / "devkit" / "mapping" / "train_mapping.txt").exists(),
+        "image_2": lambda: len(list((raw_root / "training" / "image_2").glob("*.png"))) == 7481,
+        "velodyne": lambda: len(list((raw_root / "training" / "velodyne").glob("*.bin"))) == 7481,
+    }
+
     for comp in components:
+        if already_extracted_checks[comp]():
+            print(f"[INFO] Component '{comp}' is already extracted, skipping download.")
+            continue
+
         url = KITTI_URLS[comp]
         zip_name = url.split("/")[-1]
         zip_path = raw_root / zip_name
