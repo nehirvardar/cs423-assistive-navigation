@@ -160,10 +160,12 @@ def main() -> None:
     iou_thresh = float(eval_cfg["evaluation"]["iou_threshold"])
 
     all_gts_per_frame = []
-    gt_depths_per_frame = []
+    min_d = float(eval_cfg["evaluation"]["min_depth"])
+    max_d = float(eval_cfg["evaluation"]["max_depth"])
 
     preds_by_pipe: Dict[str, List[List[ObstaclePrediction]]] = {k: [] for k in pipelines}
-    depth_maps_by_pipe: Dict[str, List[np.ndarray]] = {k: [] for k in pipelines}
+    valid_pred_px_by_pipe: Dict[str, List[np.ndarray]] = {k: [] for k in pipelines}
+    valid_gt_px_by_pipe: Dict[str, List[np.ndarray]] = {k: [] for k in pipelines}
     matches_by_pipe: Dict[str, List[MatchedObstaclePair]] = {k: [] for k in pipelines}
     latencies_by_pipe: Dict[str, List[float]] = {k: [] for k in pipelines}
 
@@ -185,7 +187,6 @@ def main() -> None:
         gt_sparse_depth = np.load(depth_npy) if depth_npy.exists() else np.zeros(img.shape[:2], dtype=np.float32)
 
         all_gts_per_frame.append(gt_objects)
-        gt_depths_per_frame.append(gt_sparse_depth)
 
         vis_panels = []
         for p_key, pipe in pipelines.items():
@@ -196,7 +197,10 @@ def main() -> None:
             )
             preds_by_pipe[p_key].append(out.obstacles)
             if out.dense_depth_map is not None:
-                depth_maps_by_pipe[p_key].append(out.dense_depth_map)
+                vmask = (gt_sparse_depth >= min_d) & (gt_sparse_depth <= max_d) & (out.dense_depth_map >= min_d)
+                if np.any(vmask):
+                    valid_pred_px_by_pipe[p_key].append(out.dense_depth_map[vmask])
+                    valid_gt_px_by_pipe[p_key].append(gt_sparse_depth[vmask])
             latencies_by_pipe[p_key].append(out.total_time_ms)
 
             matched, _, _ = match_predictions_to_gt(
@@ -248,9 +252,17 @@ def main() -> None:
     print("FINAL EVALUATION SUMMARY (COMMON PROTOCOL)")
     print("=" * 85)
 
+    from src.evaluation.depth_metrics import compute_depth_errors
+
     for p_key, pipe in pipelines.items():
         det_metrics = evaluate_detection_metrics(preds_by_pipe[p_key], all_gts_per_frame)
-        pix_metrics = evaluate_pixel_level_depth(depth_maps_by_pipe[p_key], gt_depths_per_frame)
+        if valid_pred_px_by_pipe[p_key]:
+            pix_metrics = compute_depth_errors(
+                np.concatenate(valid_pred_px_by_pipe[p_key]),
+                np.concatenate(valid_gt_px_by_pipe[p_key]),
+            )
+        else:
+            pix_metrics = {"AbsRel": float("nan"), "RMSE": float("nan"), "Delta1": float("nan"), "Count": 0}
         obj_metrics = evaluate_object_level_distance(matches_by_pipe[p_key])
         mean_ms = float(np.mean(latencies_by_pipe[p_key])) if latencies_by_pipe[p_key] else 0.0
         fps = 1000.0 / max(1e-3, mean_ms)
@@ -299,18 +311,24 @@ def main() -> None:
     if args.multi_seed_summary:
         seeds = eval_cfg["evaluation"].get("random_seeds", [42, 123, 999])
         multi_seed_stats = {}
+        target_prefixes = []
+        if "pipeline1" in pipelines:
+            target_prefixes.append("yolov10n")
+        if "pipeline2" in pipelines:
+            target_prefixes.append("yolov8n")
+
         print("\n" + "-" * 85)
         print(f"MULTI-SEED VARIABILITY SUMMARY (Seeds: {seeds}) -> Mean +/- Std")
         print("-" * 85)
-        for model_prefix in ["yolov10n", "yolov8n"]:
-            seed_maps = []
+        for model_prefix in target_prefixes:
+            per_seed_metrics = []
             for s in seeds:
                 ckpt_file = Path("checkpoints") / f"{model_prefix}_kitti_seed{s}.pt"
                 if not ckpt_file.exists():
                     continue
                 det_s = YoloDetector(weights_path=ckpt_file, fallback_pretrained=f"{model_prefix}.pt", device=args.device)
                 preds_s = []
-                for img_id in eval_ids:
+                for img_id in tqdm(eval_ids, desc=f"Evaluating {model_prefix} (Seed {s})"):
                     img_path = img_dir / f"{img_id}.png"
                     if not img_path.exists():
                         img_path = img_dir / f"{img_id}.jpg"
@@ -322,13 +340,29 @@ def main() -> None:
                         ObstaclePrediction(d.bbox, d.score, d.class_id, d.class_name, 10.0)
                         for d in dets
                     ])
-                m_s = evaluate_detection_metrics(preds_s, all_gts_per_frame)
-                seed_maps.append(m_s["mAP_All"]["AP@0.5"])
-            if seed_maps:
-                mean_ap = float(np.mean(seed_maps))
-                std_ap = float(np.std(seed_maps))
-                multi_seed_stats[model_prefix] = {"seeds_evaluated": len(seed_maps), "mAP@0.5_mean": mean_ap, "mAP@0.5_std": std_ap}
-                print(f"  {model_prefix:<12} ({len(seed_maps)} seeds) | mAP@0.5: {mean_ap:.4f} +/- {std_ap:.4f}")
+                per_seed_metrics.append(evaluate_detection_metrics(preds_s, all_gts_per_frame))
+
+            if per_seed_metrics:
+                cls_summary = {}
+                print(f"\n  Model: {model_prefix} ({len(per_seed_metrics)} seeds evaluated)")
+                for cls_key in ["Car", "Pedestrian", "Cyclist", "mAP_All"]:
+                    ap50_vals = [m[cls_key]["AP@0.5"] for m in per_seed_metrics]
+                    ap95_vals = [m[cls_key]["AP@0.5:0.95"] for m in per_seed_metrics]
+                    cls_summary[cls_key] = {
+                        "AP@0.5_mean": float(np.mean(ap50_vals)),
+                        "AP@0.5_std": float(np.std(ap50_vals)),
+                        "AP@0.5:0.95_mean": float(np.mean(ap95_vals)),
+                        "AP@0.5:0.95_std": float(np.std(ap95_vals)),
+                        "per_seed_AP@0.5": ap50_vals,
+                    }
+                    print(
+                        f"    {cls_key:<12} | AP@0.5: {np.mean(ap50_vals):.4f} +/- {np.std(ap50_vals):.4f} | "
+                        f"AP@0.5:0.95: {np.mean(ap95_vals):.4f} +/- {np.std(ap95_vals):.4f}"
+                    )
+                multi_seed_stats[model_prefix] = {
+                    "seeds_evaluated": len(per_seed_metrics),
+                    "classes": cls_summary,
+                }
         summary_report["multi_seed_variability"] = multi_seed_stats
 
     json_path = out_dir / f"evaluation_metrics_{args.split}.json"
