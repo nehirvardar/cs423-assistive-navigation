@@ -36,6 +36,7 @@ def main() -> None:
     parser.add_argument("--imgsz", type=int, default=1280, help="Training image size")
     parser.add_argument("--batch", type=int, default=16, help="Batch size")
     parser.add_argument("--device", type=str, default=None, help="Device ('0' for GPU, 'cpu' for CPU)")
+    parser.add_argument("--tag", type=str, default="", help="Optional filename suffix (e.g. '_imgsz640')")
     args = parser.parse_args()
 
     print(f"[INFO] Starting fine-tuning for {args.model} across seeds: {args.seeds}")
@@ -52,6 +53,7 @@ def main() -> None:
             batch=args.batch,
             output_dir="checkpoints",
             device=args.device,
+            tag=args.tag,
         )
         saved_checkpoints.append(ckpt)
 
