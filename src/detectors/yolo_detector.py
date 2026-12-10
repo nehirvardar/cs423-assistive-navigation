@@ -102,6 +102,7 @@ class YoloDetector(BaseDetector):
         batch: int = 16,
         output_dir: str | Path = "checkpoints",
         device: Optional[str] = None,
+        tag: str = "",
     ) -> Path:
         """Fine-tunes YOLOv8n or YOLOv10n on KITTI with a fixed random seed for reproducibility."""
         import shutil
@@ -113,7 +114,7 @@ class YoloDetector(BaseDetector):
         model_name = Path(base_weights).stem
 
         model = YOLO(base_weights)
-        run_name = f"{model_name}_kitti_seed{seed}"
+        run_name = f"{model_name}_kitti_seed{seed}{tag}"
         results = model.train(
             data=str(Path(data_yaml).resolve()),
             epochs=epochs,
@@ -130,10 +131,10 @@ class YoloDetector(BaseDetector):
             exist_ok=True,
         )
 
-        # Copy best checkpoint to checkpoints/<model_name>_kitti_seed<seed>.pt
+        # Copy best checkpoint to checkpoints/<model_name>_kitti_seed<seed><tag>.pt
         out_path = Path(output_dir)
         out_path.mkdir(parents=True, exist_ok=True)
-        target_ckpt = out_path / f"{model_name}_kitti_seed{seed}.pt"
+        target_ckpt = out_path / f"{model_name}_kitti_seed{seed}{tag}.pt"
 
         best_pt = Path(results.save_dir) / "weights" / "best.pt"
         if best_pt.exists():

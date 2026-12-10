@@ -169,9 +169,11 @@ def main() -> None:
     matches_by_pipe: Dict[str, List[MatchedObstaclePair]] = {k: [] for k in pipelines}
     latencies_by_pipe: Dict[str, List[float]] = {k: [] for k in pipelines}
 
-    # For Ablation Study on Pipeline 1 (full_median vs center_crop_median vs trimmed_lower_median)
+    # For Ablation Study on dense-depth pipelines (full_median vs center_crop_median vs trimmed_lower_median)
     ablation_strategies = ["full_median", "center_crop_median", "trimmed_lower_median"]
-    ablation_matches: Dict[str, List[MatchedObstaclePair]] = {s: [] for s in ablation_strategies}
+    ablation_matches: Dict[str, Dict[str, List[MatchedObstaclePair]]] = {
+        k: {s: [] for s in ablation_strategies} for k in pipelines
+    }
 
     for idx, img_id in enumerate(tqdm(eval_ids, desc=f"Evaluating on {args.split} split")):
         img_path = img_dir / f"{img_id}.png"
@@ -211,8 +213,8 @@ def main() -> None:
             )
             matches_by_pipe[p_key].extend(matched)
 
-            # Ablation study on Pipeline 1 bounding box depth aggregation
-            if p_key == "pipeline1" and out.dense_depth_map is not None:
+            # Ablation study on bounding box depth aggregation for dense-depth pipelines
+            if out.dense_depth_map is not None:
                 for strat in ablation_strategies:
                     strat_obs = []
                     for obs in out.obstacles:
@@ -236,7 +238,7 @@ def main() -> None:
                         gt_sparse_depth=gt_sparse_depth,
                         iou_threshold=iou_thresh,
                     )
-                    ablation_matches[strat].extend(m_strat)
+                    ablation_matches[p_key][strat].extend(m_strat)
 
             if idx < 5:
                 vis_panels.append(draw_obstacles_on_image(img, out, title=pipe.name))
@@ -296,16 +298,20 @@ def main() -> None:
         )
         print(f"  [Speed] Mean Latency: {mean_ms:.2f} ms/frame | Throughput: {fps:.2f} FPS")
 
-    print("\n" + "-" * 85)
-    print("ABLATION STUDY: BOUNDING BOX DEPTH FILTERING STRATEGIES (PIPELINE 1)")
-    print("-" * 85)
-    for strat in ablation_strategies:
-        ab_res = evaluate_object_level_distance(ablation_matches[strat])["All_Classes"]
-        summary_report["ablation_box_filtering"][strat] = ab_res
-        print(
-            f"  Strategy: {strat:<22} | AbsRel: {ab_res['AbsRel']:.4f} | "
-            f"RMSE: {ab_res['RMSE']:.3f}m | delta<1.25: {ab_res['Delta1']:.4f}"
-        )
+    for p_key, pipe in pipelines.items():
+        if pipe.depth_estimator is None:
+            continue
+        print("\n" + "-" * 85)
+        print(f"ABLATION STUDY: BOUNDING BOX DEPTH FILTERING STRATEGIES ({pipe.name.upper()})")
+        print("-" * 85)
+        summary_report["ablation_box_filtering"][p_key] = {}
+        for strat in ablation_strategies:
+            ab_res = evaluate_object_level_distance(ablation_matches[p_key][strat])["All_Classes"]
+            summary_report["ablation_box_filtering"][p_key][strat] = ab_res
+            print(
+                f"  Strategy: {strat:<22} | AbsRel: {ab_res['AbsRel']:.4f} | "
+                f"RMSE: {ab_res['RMSE']:.3f}m | delta<1.25: {ab_res['Delta1']:.4f}"
+            )
 
     # Save JSON report and error analysis plot
     if args.multi_seed_summary:
@@ -365,7 +371,8 @@ def main() -> None:
                 }
         summary_report["multi_seed_variability"] = multi_seed_stats
 
-    json_path = out_dir / f"evaluation_metrics_{args.split}.json"
+    tag_suffix = args.pipelines[0] if len(args.pipelines) == 1 else "all"
+    json_path = out_dir / f"evaluation_metrics_{tag_suffix}_{args.split}.json"
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(summary_report, f, indent=2)
 
