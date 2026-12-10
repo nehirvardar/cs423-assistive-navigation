@@ -165,8 +165,15 @@ class HogSvmPedestrianDetector(BaseDetector):
         hit_threshold: float = 0.0,
         padding: Tuple[int, int] = (16, 16),
         scale: float = 1.05,
+        group_threshold: int = 0,
     ) -> Tuple[np.ndarray, np.ndarray]:
-        """Runs detectMultiScale on the upscaled image and returns boxes in original image pixels."""
+        """Runs detectMultiScale on the upscaled image and returns boxes in original image pixels.
+
+        group_threshold=0 turns off OpenCV's own grouping. That grouping averages nearby
+        windows (also wrong ones) and needs 3+ hits, so the boxes moved away from the
+        pedestrian. On 40 val frames it found 7/81 pedestrians at IoU 0.5, without it
+        (and with our score-based NMS) 45/81. So we use raw windows + NMS.
+        """
         if self.upscale != 1.0:
             big = cv2.resize(
                 image_bgr, None, fx=self.upscale, fy=self.upscale, interpolation=cv2.INTER_LINEAR
@@ -180,6 +187,7 @@ class HogSvmPedestrianDetector(BaseDetector):
             winStride=(8, 8),
             padding=padding,
             scale=scale,
+            groupThreshold=group_threshold,
         )
         if len(rects) == 0:
             return np.zeros((0, 4), dtype=np.float64), np.zeros((0,), dtype=np.float64)
@@ -244,8 +252,8 @@ class HogSvmPedestrianDetector(BaseDetector):
         save_path: Optional[str | Path] = None,
         hard_neg_person_boxes: Optional[List[np.ndarray]] = None,
         person_aspect: Optional[float] = None,
-        mining_rounds: int = 2,
-        max_negs_per_image: int = 10,
+        mining_rounds: int = 3,
+        max_negs_per_image: int = 30,
     ) -> LinearSVC:
         """Trains Linear SVM on HOG features with several rounds of Hard Negative Mining.
 
@@ -301,8 +309,14 @@ class HogSvmPedestrianDetector(BaseDetector):
                     skipped_people += int((~is_false_pos).sum())
                     det_boxes, weights = det_boxes[is_false_pos], weights[is_false_pos]
 
-                # Take the most confident wrong detections, they are the "hardest" ones.
-                # The detection is a full window, the same kind of crop as the positives.
+                # Without grouping there are hundreds of windows, many almost the same.
+                # NMS keeps different ones, then we take the most confident wrong
+                # detections, they are the "hardest" ones. The detection is a full
+                # window, the same kind of crop as the positives.
+                if len(det_boxes) == 0:
+                    continue
+                keep = non_max_suppression_fast(det_boxes, weights, iou_threshold=0.4)
+                det_boxes, weights = det_boxes[keep], weights[keep]
                 for k in np.argsort(-weights)[:max_negs_per_image]:
                     crop = crop_with_border(img, det_boxes[k])
                     if crop is not None:

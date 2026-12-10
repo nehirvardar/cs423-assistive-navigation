@@ -40,12 +40,12 @@ def main() -> None:
         help="Image upscale factor used in hard negative mining (same idea as at test time)",
     )
     parser.add_argument(
-        "--hard-neg-images", type=int, default=150,
+        "--hard-neg-images", type=int, default=200,
         help="How many training images are used for hard negative mining",
     )
-    parser.add_argument("--mining-rounds", type=int, default=2, help="Rounds of hard negative mining")
+    parser.add_argument("--mining-rounds", type=int, default=3, help="Rounds of hard negative mining")
     parser.add_argument(
-        "--max-negs-per-image", type=int, default=10,
+        "--max-negs-per-image", type=int, default=30,
         help="Max hard negatives taken from one image in one round",
     )
     parser.add_argument(
