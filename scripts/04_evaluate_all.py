@@ -97,6 +97,7 @@ def build_pipelines(
         det3 = HogSvmPedestrianDetector(
             weights_path=m_cfg["pipeline3"]["detector_weights"],
             upscale=m_cfg["pipeline3"].get("hog_upscale", 2.0),
+            require_weights=True,
         )
         pinhole3 = PinholeDistanceEstimator(
             assumed_pedestrian_height_m=m_cfg["pipeline3"]["assumed_pedestrian_height_m"]

@@ -15,7 +15,21 @@ import numpy as np
 from sklearn.svm import LinearSVC
 
 from src.detectors.base_detector import BaseDetector, CLASS_TO_ID, Detection
-from src.evaluation.matching import compute_iou_matrix
+
+
+def boxes_touch_any(boxes: np.ndarray, person_boxes: np.ndarray) -> np.ndarray:
+    """For each [x1, y1, x2, y2] box, True if it has a positive-area overlap with any person box."""
+    boxes = np.asarray(boxes, dtype=np.float64).reshape(-1, 4)
+    person_boxes = np.asarray(person_boxes, dtype=np.float64).reshape(-1, 4)
+    if len(boxes) == 0 or len(person_boxes) == 0:
+        return np.zeros(len(boxes), dtype=bool)
+    inter_w = np.minimum(boxes[:, None, 2], person_boxes[None, :, 2]) - np.maximum(
+        boxes[:, None, 0], person_boxes[None, :, 0]
+    )
+    inter_h = np.minimum(boxes[:, None, 3], person_boxes[None, :, 3]) - np.maximum(
+        boxes[:, None, 1], person_boxes[None, :, 1]
+    )
+    return np.any((inter_w > 0) & (inter_h > 0), axis=1)
 
 
 def non_max_suppression_fast(
@@ -64,7 +78,12 @@ class HogSvmPedestrianDetector(BaseDetector):
     CELL_SIZE: Tuple[int, int] = (8, 8)
     NBINS: int = 9
 
-    def __init__(self, weights_path: Optional[str | Path] = None, upscale: float = 2.0):
+    def __init__(
+        self,
+        weights_path: Optional[str | Path] = None,
+        upscale: float = 2.0,
+        require_weights: bool = False,
+    ):
         # The HOG window is 64x128, so detectMultiScale can not find people shorter
         # than 128 px. Most KITTI pedestrians are smaller than this, so we enlarge
         # the image before detection and scale the boxes back after.
@@ -83,6 +102,14 @@ class HogSvmPedestrianDetector(BaseDetector):
             support_vec = saved["svm_detector"].astype(np.float32)
             self.hog.setSVMDetector(support_vec)
             self.is_custom_trained = True
+            print(f"[INFO] Loaded our trained HOG+SVM weights from {self.weights_path}")
+        elif require_weights:
+            # In evaluation we must not fall back to the OpenCV detector without
+            # noticing, otherwise the table shows OpenCV's results and not ours.
+            raise FileNotFoundError(
+                f"HOG+SVM weights not found: {self.weights_path}. "
+                "Train first with `python scripts/02_train_hog.py`."
+            )
         else:
             # OpenCV built-in Dalal & Triggs 64x128 pedestrian detector vector
             self.hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
@@ -169,13 +196,12 @@ class HogSvmPedestrianDetector(BaseDetector):
         seed: int = 42,
         save_path: Optional[str | Path] = None,
         hard_neg_person_boxes: Optional[List[np.ndarray]] = None,
-        hard_neg_max_iou: float = 0.1,
     ) -> LinearSVC:
         """Trains Linear SVM on HOG features with 1 round of Hard Negative Mining.
 
         `hard_neg_person_boxes[i]` holds the labelled person boxes (Pedestrian,
-        Person_sitting, Cyclist) of `hard_neg_images[i]`. A detection that overlaps
-        one of them is a real person, so it is not used as a hard negative.
+        Person_sitting, Cyclist) of `hard_neg_images[i]`. A detection that touches
+        one of them may contain a real person, so it is not used as a hard negative.
         """
         X_pos = [self.extract_feature(p) for p in pos_patches]
         X_neg = [self.extract_feature(n) for n in neg_patches]
@@ -209,12 +235,14 @@ class HogSvmPedestrianDetector(BaseDetector):
                 det_boxes = np.column_stack(
                     [rects[:, 0], rects[:, 1], rects[:, 0] + rects[:, 2], rects[:, 1] + rects[:, 3]]
                 )
+                # We don't use IoU here: a big window around a small pedestrian has a
+                # very low IoU (e.g. 20x30 inside 64x128 is only ~0.07), but it still
+                # has a person in it. So any window that touches a person is skipped.
                 people = None
                 if hard_neg_person_boxes is not None and i < len(hard_neg_person_boxes):
                     people = hard_neg_person_boxes[i]
                 if people is not None and len(people) > 0:
-                    max_iou = compute_iou_matrix(det_boxes, np.asarray(people, dtype=np.float64)).max(axis=1)
-                    is_false_pos = max_iou < hard_neg_max_iou
+                    is_false_pos = ~boxes_touch_any(det_boxes, np.asarray(people, dtype=np.float64))
                     skipped_people += int((~is_false_pos).sum())
                     det_boxes, weights = det_boxes[is_false_pos], weights[is_false_pos]
 
@@ -228,7 +256,7 @@ class HogSvmPedestrianDetector(BaseDetector):
 
             print(
                 f"[INFO] Hard negative mining: {len(hard_negs)} hard negatives, "
-                f"{skipped_people} detections skipped because they were real people."
+                f"{skipped_people} detections skipped because they touch a labelled person."
             )
 
             if len(hard_negs) > 0:

@@ -18,20 +18,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.data_prep.kitti_calibration import parse_kitti_label_file
-from src.detectors.hog_svm import HogSvmPedestrianDetector
+from src.detectors.hog_svm import HogSvmPedestrianDetector, boxes_touch_any
 
 # KITTI classes that contain a person. We use them to keep negatives clean.
 PERSON_CLASSES = {"Pedestrian", "Person_sitting", "Cyclist"}
-
-
-def overlaps_any_person(box, person_boxes: np.ndarray) -> bool:
-    """Returns True if the box [x1, y1, x2, y2] touches any of the person boxes."""
-    if len(person_boxes) == 0:
-        return False
-    x1, y1, x2, y2 = box
-    inter_w = np.minimum(x2, person_boxes[:, 2]) - np.maximum(x1, person_boxes[:, 0])
-    inter_h = np.minimum(y2, person_boxes[:, 3]) - np.maximum(y1, person_boxes[:, 1])
-    return bool(np.any((inter_w > 0) & (inter_h > 0)))
 
 
 def main() -> None:
@@ -114,7 +104,7 @@ def main() -> None:
                 break
             nx1 = int(rng.integers(0, W - nw))
             ny1 = int(rng.integers(0, H - nh))
-            if overlaps_any_person([nx1, ny1, nx1 + nw, ny1 + nh], person_boxes):
+            if boxes_touch_any([nx1, ny1, nx1 + nw, ny1 + nh], person_boxes)[0]:
                 continue
             neg_patches.append(img[ny1 : ny1 + nh, nx1 : nx1 + nw])
             n_added += 1
