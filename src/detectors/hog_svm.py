@@ -32,6 +32,40 @@ def boxes_touch_any(boxes: np.ndarray, person_boxes: np.ndarray) -> np.ndarray:
     return np.any((inter_w > 0) & (inter_h > 0), axis=1)
 
 
+# Like in Dalal & Triggs, the person fills only the middle 75% of the window height.
+# The rest is a small border of background above and below the person.
+PERSON_HEIGHT_FRAC = 0.75
+
+
+def person_box_to_window(bbox) -> np.ndarray:
+    """Turns a tight person box into a 1:2 HOG window around it (with the context border).
+
+    We don't stretch the person to 64x128 anymore. A thin pedestrian keeps its shape,
+    and the window gets wider instead.
+    """
+    x1, y1, x2, y2 = [float(v) for v in bbox]
+    cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+    win_h = (y2 - y1) / PERSON_HEIGHT_FRAC
+    win_w = win_h / 2.0
+    return np.array([cx - win_w / 2, cy - win_h / 2, cx + win_w / 2, cy + win_h / 2])
+
+
+def crop_with_border(img: np.ndarray, box) -> Optional[np.ndarray]:
+    """Crops [x1, y1, x2, y2] from the image. Parts outside the image are filled by repeating the edge."""
+    H, W = img.shape[:2]
+    x1, y1, x2, y2 = [int(round(v)) for v in box]
+    if x2 <= x1 or y2 <= y1:
+        return None
+    crop = img[max(0, y1) : min(H, y2), max(0, x1) : min(W, x2)]
+    if crop.size == 0:
+        return None
+    pad_t, pad_b = max(0, -y1), max(0, y2 - H)
+    pad_l, pad_r = max(0, -x1), max(0, x2 - W)
+    if pad_t or pad_b or pad_l or pad_r:
+        crop = cv2.copyMakeBorder(crop, pad_t, pad_b, pad_l, pad_r, cv2.BORDER_REPLICATE)
+    return crop
+
+
 def non_max_suppression_fast(
     boxes: np.ndarray,
     scores: np.ndarray,
@@ -96,11 +130,15 @@ class HogSvmPedestrianDetector(BaseDetector):
             self.NBINS,
         )
         self.weights_path = Path(weights_path) if weights_path else None
+        # Typical width/height of a KITTI pedestrian, learned in training. We use it to
+        # turn a detection window back into a tight person box (None = keep the window).
+        self.person_aspect: Optional[float] = None
 
         if self.weights_path and self.weights_path.exists():
             saved = joblib.load(self.weights_path)
             support_vec = saved["svm_detector"].astype(np.float32)
             self.hog.setSVMDetector(support_vec)
+            self.person_aspect = saved.get("person_aspect")
             self.is_custom_trained = True
             print(f"[INFO] Loaded our trained HOG+SVM weights from {self.weights_path}")
         elif require_weights:
@@ -165,7 +203,16 @@ class HogSvmPedestrianDetector(BaseDetector):
             prob = float(1.0 / (1.0 + np.exp(-score)))
             if prob < conf_thresh:
                 continue
-            boxes.append([float(x), float(y), float(x + w), float(y + h)])
+            if self.person_aspect:
+                # Our model was trained with a border around the person, so the window
+                # is bigger than the person. Cut it back to the person part so the box
+                # can match the tight KITTI label (IoU >= 0.5).
+                ph = h * PERSON_HEIGHT_FRAC
+                pw = ph * self.person_aspect
+                cx, cy = x + w / 2.0, y + h / 2.0
+                boxes.append([cx - pw / 2, cy - ph / 2, cx + pw / 2, cy + ph / 2])
+            else:
+                boxes.append([float(x), float(y), float(x + w), float(y + h)])
             scores.append(prob)
 
         if not boxes:
@@ -196,13 +243,18 @@ class HogSvmPedestrianDetector(BaseDetector):
         seed: int = 42,
         save_path: Optional[str | Path] = None,
         hard_neg_person_boxes: Optional[List[np.ndarray]] = None,
+        person_aspect: Optional[float] = None,
+        mining_rounds: int = 2,
+        max_negs_per_image: int = 10,
     ) -> LinearSVC:
-        """Trains Linear SVM on HOG features with 1 round of Hard Negative Mining.
+        """Trains Linear SVM on HOG features with several rounds of Hard Negative Mining.
 
         `hard_neg_person_boxes[i]` holds the labelled person boxes (Pedestrian,
         Person_sitting, Cyclist) of `hard_neg_images[i]`. A detection that touches
         one of them may contain a real person, so it is not used as a hard negative.
+        `pos_patches` should already be window crops (see `person_box_to_window`).
         """
+        self.person_aspect = person_aspect
         X_pos = [self.extract_feature(p) for p in pos_patches]
         X_neg = [self.extract_feature(n) for n in neg_patches]
 
@@ -219,12 +271,15 @@ class HogSvmPedestrianDetector(BaseDetector):
         primal_vector = np.append(svm.coef_.flatten(), svm.intercept_[0]).astype(np.float32)
         self.hog.setSVMDetector(primal_vector)
 
-        # Hard Negative Mining on negative/background regions
-        if hard_neg_images:
+        # Hard Negative Mining. With only easy random negatives (road, sky) the first
+        # model fires almost everywhere, so we run the detector on training images,
+        # take its wrong detections as new negatives and train again. One round was
+        # not enough (~78 detections per frame), so we repeat it a few times.
+        for rnd in range(mining_rounds if hard_neg_images else 0):
             hard_negs: List[np.ndarray] = []
             skipped_people = 0
-            for i, img in enumerate(hard_neg_images[:100]):
-                rects, weights = self._detect_raw(img, hit_threshold=0.1, padding=(8, 8), scale=1.08)
+            for i, img in enumerate(hard_neg_images):
+                rects, weights = self._detect_raw(img, hit_threshold=0.0, padding=(8, 8), scale=1.08)
                 if len(rects) == 0:
                     continue
 
@@ -246,33 +301,41 @@ class HogSvmPedestrianDetector(BaseDetector):
                     skipped_people += int((~is_false_pos).sum())
                     det_boxes, weights = det_boxes[is_false_pos], weights[is_false_pos]
 
-                # Take the most confident wrong detections, they are the "hardest" ones
-                for k in np.argsort(-weights)[:5]:
-                    x1, y1 = max(0, int(det_boxes[k, 0])), max(0, int(det_boxes[k, 1]))
-                    x2 = min(img.shape[1], int(det_boxes[k, 2]))
-                    y2 = min(img.shape[0], int(det_boxes[k, 3]))
-                    if x2 - x1 >= 12 and y2 - y1 >= 24:
-                        hard_negs.append(self.extract_feature(img[y1:y2, x1:x2]))
+                # Take the most confident wrong detections, they are the "hardest" ones.
+                # The detection is a full window, the same kind of crop as the positives.
+                for k in np.argsort(-weights)[:max_negs_per_image]:
+                    crop = crop_with_border(img, det_boxes[k])
+                    if crop is not None:
+                        hard_negs.append(self.extract_feature(crop))
 
             print(
-                f"[INFO] Hard negative mining: {len(hard_negs)} hard negatives, "
-                f"{skipped_people} detections skipped because they touch a labelled person."
+                f"[INFO] Hard negative mining round {rnd + 1}/{mining_rounds}: "
+                f"{len(hard_negs)} hard negatives, {skipped_people} detections skipped "
+                f"because they touch a labelled person."
             )
+            if len(hard_negs) == 0:
+                break
 
-            if len(hard_negs) > 0:
-                hard_negs_arr = np.array(hard_negs, dtype=np.float32)
-                X = np.concatenate([X, hard_negs_arr], axis=0)
-                y = np.concatenate([y, np.zeros(len(hard_negs), dtype=np.int32)], axis=0)
-                svm.fit(X, y)
-                primal_vector = np.append(svm.coef_.flatten(), svm.intercept_[0]).astype(np.float32)
-                self.hog.setSVMDetector(primal_vector)
+            hard_negs_arr = np.array(hard_negs, dtype=np.float32)
+            X = np.concatenate([X, hard_negs_arr], axis=0)
+            y = np.concatenate([y, np.zeros(len(hard_negs), dtype=np.int32)], axis=0)
+            svm.fit(X, y)
+            primal_vector = np.append(svm.coef_.flatten(), svm.intercept_[0]).astype(np.float32)
+            self.hog.setSVMDetector(primal_vector)
 
         self.is_custom_trained = True
         if save_path:
             out_file = Path(save_path)
             out_file.parent.mkdir(parents=True, exist_ok=True)
             joblib.dump(
-                {"svm_detector": primal_vector, "C": c_param, "seed": seed, "upscale": self.upscale},
+                {
+                    "svm_detector": primal_vector,
+                    "C": c_param,
+                    "seed": seed,
+                    "upscale": self.upscale,
+                    "person_aspect": person_aspect,
+                    "mining_rounds": mining_rounds,
+                },
                 out_file,
             )
             print(f"[SUCCESS] Saved trained HOG+SVM Pedestrian detector to {out_file}")

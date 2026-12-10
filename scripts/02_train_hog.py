@@ -18,7 +18,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.data_prep.kitti_calibration import parse_kitti_label_file
-from src.detectors.hog_svm import HogSvmPedestrianDetector, boxes_touch_any
+from src.detectors.hog_svm import (
+    HogSvmPedestrianDetector,
+    boxes_touch_any,
+    crop_with_border,
+    person_box_to_window,
+)
 
 # KITTI classes that contain a person. We use them to keep negatives clean.
 PERSON_CLASSES = {"Pedestrian", "Person_sitting", "Cyclist"}
@@ -35,8 +40,22 @@ def main() -> None:
         help="Image upscale factor used in hard negative mining (same idea as at test time)",
     )
     parser.add_argument(
-        "--hard-neg-images", type=int, default=80,
+        "--hard-neg-images", type=int, default=150,
         help="How many training images are used for hard negative mining",
+    )
+    parser.add_argument("--mining-rounds", type=int, default=2, help="Rounds of hard negative mining")
+    parser.add_argument(
+        "--max-negs-per-image", type=int, default=10,
+        help="Max hard negatives taken from one image in one round",
+    )
+    parser.add_argument(
+        "--min-pos-height", type=int, default=40,
+        help="Smallest pedestrian (px) used as a positive. Smaller ones are only blurry blobs "
+             "after resizing to 64x128 and the detector can not find them anyway.",
+    )
+    parser.add_argument(
+        "--max-occlusion", type=int, default=1,
+        help="Max KITTI occlusion level for positives (0 = visible, 1 = partly, 2 = largely occluded)",
     )
     args = parser.parse_args()
 
@@ -57,9 +76,13 @@ def main() -> None:
 
     rng = np.random.default_rng(args.seed)
     pos_patches = []
+    pos_aspects = []
     neg_patches = []
     hard_neg_images = []
     hard_neg_person_boxes = []
+    # Random images for mining (the first N images are all from the same few drives)
+    n_mine = min(args.hard_neg_images, len(train_ids))
+    mining_ids = set(rng.choice(train_ids, size=n_mine, replace=False).tolist())
 
     for img_id in tqdm(train_ids, desc="Collecting HOG training patches"):
         img_path = img_dir / f"{img_id}.png"
@@ -82,15 +105,22 @@ def main() -> None:
         ).reshape(-1, 4)
 
         for obj in objects:
-            if obj.cls_name == "Pedestrian":
-                x1, y1, x2, y2 = [int(round(v)) for v in obj.bbox]
-                x1, y1 = max(0, x1), max(0, y1)
-                x2, y2 = min(W, x2), min(H, y2)
-                if (x2 - x1) >= 12 and (y2 - y1) >= 24:
-                    crop = img[y1:y2, x1:x2]
-                    pos_patches.append(crop)
-                    # Horizontal flip augmentation for pedestrians
-                    pos_patches.append(cv2.flip(crop, 1))
+            if obj.cls_name != "Pedestrian":
+                continue
+            box_w = obj.bbox[2] - obj.bbox[0]
+            box_h = obj.bbox[3] - obj.bbox[1]
+            # Only clear examples: tall enough, not heavily occluded, not cut by the image edge
+            if box_h < args.min_pos_height or obj.occlusion > args.max_occlusion or obj.truncation > 0.3:
+                continue
+            # Crop a 1:2 window with some background border around the person
+            # (Dalal & Triggs style), instead of stretching the tight box to 64x128.
+            crop = crop_with_border(img, person_box_to_window(obj.bbox))
+            if crop is None:
+                continue
+            pos_patches.append(crop)
+            # Horizontal flip augmentation for pedestrians
+            pos_patches.append(cv2.flip(crop, 1))
+            pos_aspects.append(box_w / box_h)
 
         # Sample random negative patches from background regions.
         # A random patch can fall on a pedestrian by luck, so we check it and try
@@ -98,7 +128,7 @@ def main() -> None:
         n_added, n_tries = 0, 0
         while n_added < 3 and n_tries < 30:
             n_tries += 1
-            nw = int(rng.integers(48, 96))
+            nw = int(rng.integers(32, 128))
             nh = nw * 2
             if nh >= H or nw >= W:
                 break
@@ -109,15 +139,20 @@ def main() -> None:
             neg_patches.append(img[ny1 : ny1 + nh, nx1 : nx1 + nw])
             n_added += 1
 
-        if len(hard_neg_images) < args.hard_neg_images:
+        if img_id in mining_ids:
             hard_neg_images.append(img)
             hard_neg_person_boxes.append(person_boxes)
 
     if not pos_patches:
-        print("[WARNING] No pedestrian crops found in train split; creating synthetic positive samples for test.")
-        pos_patches = [np.zeros((128, 64, 3), dtype=np.uint8) for _ in range(10)]
+        print("[ERROR] No usable pedestrian crops found in the train split.")
+        sys.exit(1)
 
-    print(f"[INFO] Training HOG+LinearSVC on {len(pos_patches)} positive and {len(neg_patches)} negative patches...")
+    # Typical pedestrian width/height. The detector uses it to turn a window back into a person box.
+    person_aspect = float(np.median(pos_aspects))
+    print(
+        f"[INFO] Training HOG+LinearSVC on {len(pos_patches)} positive and {len(neg_patches)} negative patches "
+        f"(median pedestrian w/h = {person_aspect:.2f}, {len(hard_neg_images)} images for mining)..."
+    )
     detector = HogSvmPedestrianDetector(upscale=args.upscale)
     detector.train_on_kitti(
         pos_patches=pos_patches,
@@ -127,6 +162,9 @@ def main() -> None:
         c_param=args.c_param,
         seed=args.seed,
         save_path=args.output,
+        person_aspect=person_aspect,
+        mining_rounds=args.mining_rounds,
+        max_negs_per_image=args.max_negs_per_image,
     )
 
 
