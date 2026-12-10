@@ -38,7 +38,11 @@ from src.detectors.yolo_detector import YoloDetector
 from src.evaluation.depth_metrics import evaluate_object_level_distance, evaluate_pixel_level_depth
 from src.evaluation.detection_metrics import evaluate_detection_metrics
 from src.evaluation.matching import MatchedObstaclePair, match_predictions_to_gt
-from src.evaluation.visualize import draw_obstacles_on_image, save_error_analysis_plots
+from src.evaluation.visualize import (
+    colorize_depth_map,
+    draw_obstacles_on_image,
+    save_error_analysis_plots,
+)
 from src.pipelines.box_distance import extract_distance_from_bbox
 from src.pipelines.runner import ObstacleDistancePipeline, ObstaclePrediction
 
@@ -175,6 +179,10 @@ def main() -> None:
         k: {s: [] for s in ablation_strategies} for k in pipelines
     }
 
+    # Diverse qualitative sample counters (prioritize Pedestrian & Cyclist scenes from distinct sequences)
+    qual_counts = {"pedestrian": 0, "cyclist": 0, "mixed": 0}
+    last_saved_idx = -50
+
     for idx, img_id in enumerate(tqdm(eval_ids, desc=f"Evaluating on {args.split} split")):
         img_path = img_dir / f"{img_id}.png"
         if not img_path.exists():
@@ -189,6 +197,22 @@ def main() -> None:
         gt_sparse_depth = np.load(depth_npy) if depth_npy.exists() else np.zeros(img.shape[:2], dtype=np.float32)
 
         all_gts_per_frame.append(gt_objects)
+
+        gt_classes = {g.cls_name for g in gt_objects}
+        qual_tag = None
+        if idx - last_saved_idx >= 25:
+            if "Pedestrian" in gt_classes and "Car" in gt_classes and qual_counts["mixed"] < 4:
+                qual_tag = "mixed_ped_car"
+                qual_counts["mixed"] += 1
+            elif "Pedestrian" in gt_classes and qual_counts["pedestrian"] < 4:
+                qual_tag = "pedestrian"
+                qual_counts["pedestrian"] += 1
+            elif "Cyclist" in gt_classes and qual_counts["cyclist"] < 3:
+                qual_tag = "cyclist"
+                qual_counts["cyclist"] += 1
+
+        if qual_tag is not None:
+            last_saved_idx = idx
 
         vis_panels = []
         for p_key, pipe in pipelines.items():
@@ -240,12 +264,19 @@ def main() -> None:
                     )
                     ablation_matches[p_key][strat].extend(m_strat)
 
-            if idx < 5:
+            if qual_tag is not None:
                 vis_panels.append(draw_obstacles_on_image(img, out, title=pipe.name))
+                if len(pipelines) == 1 and out.dense_depth_map is not None:
+                    vis_panels.append(
+                        colorize_depth_map(
+                            out.dense_depth_map,
+                            title=f"{pipe.name} - Metric Depth Map (Near=Warm, Far=Dark)",
+                        )
+                    )
 
-        if vis_panels:
+        if vis_panels and qual_tag is not None:
             stacked = np.vstack(vis_panels)
-            cv2.imwrite(str(qual_dir / f"comparison_{img_id}.png"), stacked)
+            cv2.imwrite(str(qual_dir / f"{qual_tag}_{img_id}.png"), stacked)
 
     # Compute final tables
     summary_report = {"pipelines": {}, "ablation_box_filtering": {}}
