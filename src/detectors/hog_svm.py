@@ -8,11 +8,13 @@ Supports:
 """
 
 from pathlib import Path
+import time
 from typing import List, Optional, Tuple
 import cv2
 import joblib
 import numpy as np
 from sklearn.svm import LinearSVC
+from tqdm import tqdm
 
 from src.detectors.base_detector import BaseDetector, CLASS_TO_ID, Detection
 
@@ -263,6 +265,37 @@ class HogSvmPedestrianDetector(BaseDetector):
         `pos_patches` should already be window crops (see `person_box_to_window`).
         """
         self.person_aspect = person_aspect
+
+        def fit_and_save(stage: str) -> np.ndarray:
+            """Trains the SVM, puts it into the HOG detector and saves it.
+
+            We save after every round: the full training takes ~1 hour on Colab CPU and
+            the session was once stopped in the last round. Now we keep the last
+            finished round instead of losing everything.
+            """
+            t0 = time.time()
+            print(f"[INFO] Training LinearSVC ({stage}) on {len(X)} samples, this can take a few minutes...", flush=True)
+            svm.fit(X, y)
+            vec = np.append(svm.coef_.flatten(), svm.intercept_[0]).astype(np.float32)
+            self.hog.setSVMDetector(vec)
+            self.is_custom_trained = True
+            if save_path:
+                out_file = Path(save_path)
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                joblib.dump(
+                    {
+                        "svm_detector": vec,
+                        "C": c_param,
+                        "seed": seed,
+                        "upscale": self.upscale,
+                        "person_aspect": person_aspect,
+                        "mining_rounds_done": stage,
+                    },
+                    out_file,
+                )
+                print(f"[INFO] Saved model after {stage} to {out_file} ({time.time() - t0:.0f}s)", flush=True)
+            return vec
+
         X_pos = [self.extract_feature(p) for p in pos_patches]
         X_neg = [self.extract_feature(n) for n in neg_patches]
 
@@ -273,11 +306,7 @@ class HogSvmPedestrianDetector(BaseDetector):
         ])
 
         svm = LinearSVC(C=c_param, class_weight="balanced", random_state=seed, max_iter=5000)
-        svm.fit(X, y)
-
-        # Update detector vector for Hard Negative Mining
-        primal_vector = np.append(svm.coef_.flatten(), svm.intercept_[0]).astype(np.float32)
-        self.hog.setSVMDetector(primal_vector)
+        primal_vector = fit_and_save("initial training")
 
         # Hard Negative Mining. With only easy random negatives (road, sky) the first
         # model fires almost everywhere, so we run the detector on training images,
@@ -286,7 +315,7 @@ class HogSvmPedestrianDetector(BaseDetector):
         for rnd in range(mining_rounds if hard_neg_images else 0):
             hard_negs: List[np.ndarray] = []
             skipped_people = 0
-            for i, img in enumerate(hard_neg_images):
+            for i, img in enumerate(tqdm(hard_neg_images, desc=f"Mining round {rnd + 1}/{mining_rounds}")):
                 rects, weights = self._detect_raw(img, hit_threshold=0.0, padding=(8, 8), scale=1.08)
                 if len(rects) == 0:
                     continue
@@ -325,7 +354,8 @@ class HogSvmPedestrianDetector(BaseDetector):
             print(
                 f"[INFO] Hard negative mining round {rnd + 1}/{mining_rounds}: "
                 f"{len(hard_negs)} hard negatives, {skipped_people} detections skipped "
-                f"because they touch a labelled person."
+                f"because they touch a labelled person.",
+                flush=True,
             )
             if len(hard_negs) == 0:
                 break
@@ -333,25 +363,9 @@ class HogSvmPedestrianDetector(BaseDetector):
             hard_negs_arr = np.array(hard_negs, dtype=np.float32)
             X = np.concatenate([X, hard_negs_arr], axis=0)
             y = np.concatenate([y, np.zeros(len(hard_negs), dtype=np.int32)], axis=0)
-            svm.fit(X, y)
-            primal_vector = np.append(svm.coef_.flatten(), svm.intercept_[0]).astype(np.float32)
-            self.hog.setSVMDetector(primal_vector)
+            primal_vector = fit_and_save(f"mining round {rnd + 1}/{mining_rounds}")
 
-        self.is_custom_trained = True
         if save_path:
-            out_file = Path(save_path)
-            out_file.parent.mkdir(parents=True, exist_ok=True)
-            joblib.dump(
-                {
-                    "svm_detector": primal_vector,
-                    "C": c_param,
-                    "seed": seed,
-                    "upscale": self.upscale,
-                    "person_aspect": person_aspect,
-                    "mining_rounds": mining_rounds,
-                },
-                out_file,
-            )
-            print(f"[SUCCESS] Saved trained HOG+SVM Pedestrian detector to {out_file}")
+            print(f"[SUCCESS] Saved trained HOG+SVM Pedestrian detector to {save_path}")
 
         return svm
