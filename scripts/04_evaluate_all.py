@@ -94,7 +94,10 @@ def build_pipelines(
 
     if "pipeline3" in selected_keys:
         print("[INFO] Loading Pipeline 3: HOG+SVM (Pedestrian) + Pinhole Geometry Baseline...")
-        det3 = HogSvmPedestrianDetector(weights_path=m_cfg["pipeline3"]["detector_weights"])
+        det3 = HogSvmPedestrianDetector(
+            weights_path=m_cfg["pipeline3"]["detector_weights"],
+            upscale=m_cfg["pipeline3"].get("hog_upscale", 2.0),
+        )
         pinhole3 = PinholeDistanceEstimator(
             assumed_pedestrian_height_m=m_cfg["pipeline3"]["assumed_pedestrian_height_m"]
         )

@@ -76,7 +76,10 @@ def main() -> None:
         ),
         ObstacleDistancePipeline(
             name=m_cfg["pipeline3"]["name"],
-            detector=HogSvmPedestrianDetector(m_cfg["pipeline3"]["detector_weights"]),
+            detector=HogSvmPedestrianDetector(
+                m_cfg["pipeline3"]["detector_weights"],
+                upscale=m_cfg["pipeline3"].get("hog_upscale", 2.0),
+            ),
             pinhole_estimator=PinholeDistanceEstimator(
                 m_cfg["pipeline3"]["assumed_pedestrian_height_m"]
             ),

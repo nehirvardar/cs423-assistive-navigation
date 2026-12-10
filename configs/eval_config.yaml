@@ -40,6 +40,9 @@ models:
     detector_weights: "checkpoints/hog_svm_pedestrian.joblib"
     depth_type: "pinhole"
     assumed_pedestrian_height_m: 1.70
+    # Image is enlarged before HOG detection so pedestrians smaller than 128 px
+    # can also be found (1.0 = no upscale). Tune this on the val split.
+    hog_upscale: 2.0
 
 benchmark:
   warmup_runs: 20

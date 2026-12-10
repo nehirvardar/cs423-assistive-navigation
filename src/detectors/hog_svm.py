@@ -15,6 +15,7 @@ import numpy as np
 from sklearn.svm import LinearSVC
 
 from src.detectors.base_detector import BaseDetector, CLASS_TO_ID, Detection
+from src.evaluation.matching import compute_iou_matrix
 
 
 def non_max_suppression_fast(
@@ -63,7 +64,11 @@ class HogSvmPedestrianDetector(BaseDetector):
     CELL_SIZE: Tuple[int, int] = (8, 8)
     NBINS: int = 9
 
-    def __init__(self, weights_path: Optional[str | Path] = None):
+    def __init__(self, weights_path: Optional[str | Path] = None, upscale: float = 2.0):
+        # The HOG window is 64x128, so detectMultiScale can not find people shorter
+        # than 128 px. Most KITTI pedestrians are smaller than this, so we enlarge
+        # the image before detection and scale the boxes back after.
+        self.upscale = float(upscale) if upscale and upscale > 0 else 1.0
         self.hog = cv2.HOGDescriptor(
             self.WIN_SIZE,
             self.BLOCK_SIZE,
@@ -89,22 +94,46 @@ class HogSvmPedestrianDetector(BaseDetector):
         feat = self.hog.compute(resized)
         return np.asarray(feat, dtype=np.float32).reshape(-1)
 
+    def _detect_raw(
+        self,
+        image_bgr: np.ndarray,
+        hit_threshold: float = 0.0,
+        padding: Tuple[int, int] = (16, 16),
+        scale: float = 1.05,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Runs detectMultiScale on the upscaled image and returns boxes in original image pixels."""
+        if self.upscale != 1.0:
+            big = cv2.resize(
+                image_bgr, None, fx=self.upscale, fy=self.upscale, interpolation=cv2.INTER_LINEAR
+            )
+        else:
+            big = image_bgr
+
+        rects, weights = self.hog.detectMultiScale(
+            big,
+            hitThreshold=hit_threshold,
+            winStride=(8, 8),
+            padding=padding,
+            scale=scale,
+        )
+        if len(rects) == 0:
+            return np.zeros((0, 4), dtype=np.float64), np.zeros((0,), dtype=np.float64)
+
+        # Go back to the original image size, so boxes match the KITTI labels
+        rects = np.asarray(rects, dtype=np.float64) / self.upscale
+        weights = np.asarray(weights, dtype=np.float64).reshape(-1)
+        return rects, weights
+
     def predict(self, image_bgr: np.ndarray, conf_thresh: float = 0.0) -> List[Detection]:
         """Detects pedestrians using multi-scale sliding window HOG + SVM + NMS."""
-        rects, weights = self.hog.detectMultiScale(
-            image_bgr,
-            hitThreshold=0.0,
-            winStride=(8, 8),
-            padding=(16, 16),
-            scale=1.05,
-        )
+        rects, weights = self._detect_raw(image_bgr, hit_threshold=0.0, padding=(16, 16), scale=1.05)
         if len(rects) == 0:
             return []
 
         boxes = []
         scores = []
         for (x, y, w, h), weight in zip(rects, weights):
-            score = float(weight[0]) if isinstance(weight, (list, np.ndarray)) else float(weight)
+            score = float(weight)
             # Convert SVM margin to [0, 1] pseudo-probability via sigmoid for mAP sorting
             prob = float(1.0 / (1.0 + np.exp(-score)))
             if prob < conf_thresh:
@@ -139,8 +168,15 @@ class HogSvmPedestrianDetector(BaseDetector):
         c_param: float = 0.01,
         seed: int = 42,
         save_path: Optional[str | Path] = None,
+        hard_neg_person_boxes: Optional[List[np.ndarray]] = None,
+        hard_neg_max_iou: float = 0.1,
     ) -> LinearSVC:
-        """Trains Linear SVM on HOG features with 1 round of Hard Negative Mining."""
+        """Trains Linear SVM on HOG features with 1 round of Hard Negative Mining.
+
+        `hard_neg_person_boxes[i]` holds the labelled person boxes (Pedestrian,
+        Person_sitting, Cyclist) of `hard_neg_images[i]`. A detection that overlaps
+        one of them is a real person, so it is not used as a hard negative.
+        """
         X_pos = [self.extract_feature(p) for p in pos_patches]
         X_neg = [self.extract_feature(n) for n in neg_patches]
 
@@ -160,15 +196,40 @@ class HogSvmPedestrianDetector(BaseDetector):
         # Hard Negative Mining on negative/background regions
         if hard_neg_images:
             hard_negs: List[np.ndarray] = []
-            for img in hard_neg_images[:100]:
-                rects, _ = self.hog.detectMultiScale(
-                    img, hitThreshold=0.1, winStride=(8, 8), padding=(8, 8), scale=1.08
+            skipped_people = 0
+            for i, img in enumerate(hard_neg_images[:100]):
+                rects, weights = self._detect_raw(img, hit_threshold=0.1, padding=(8, 8), scale=1.08)
+                if len(rects) == 0:
+                    continue
+
+                # Before, every detection here was taken as a negative, but these
+                # images also have real pedestrians in them. Then the SVM learns that
+                # real people are "not a person", which makes the detector worse.
+                # So we drop the detections that overlap a labelled person.
+                det_boxes = np.column_stack(
+                    [rects[:, 0], rects[:, 1], rects[:, 0] + rects[:, 2], rects[:, 1] + rects[:, 3]]
                 )
-                for (rx, ry, rw, rh) in rects[:5]:
-                    x1, y1 = max(0, int(rx)), max(0, int(ry))
-                    x2, y2 = min(img.shape[1], int(rx + rw)), min(img.shape[0], int(ry + rh))
-                    if x2 - x1 >= 16 and y2 - y1 >= 32:
+                people = None
+                if hard_neg_person_boxes is not None and i < len(hard_neg_person_boxes):
+                    people = hard_neg_person_boxes[i]
+                if people is not None and len(people) > 0:
+                    max_iou = compute_iou_matrix(det_boxes, np.asarray(people, dtype=np.float64)).max(axis=1)
+                    is_false_pos = max_iou < hard_neg_max_iou
+                    skipped_people += int((~is_false_pos).sum())
+                    det_boxes, weights = det_boxes[is_false_pos], weights[is_false_pos]
+
+                # Take the most confident wrong detections, they are the "hardest" ones
+                for k in np.argsort(-weights)[:5]:
+                    x1, y1 = max(0, int(det_boxes[k, 0])), max(0, int(det_boxes[k, 1]))
+                    x2 = min(img.shape[1], int(det_boxes[k, 2]))
+                    y2 = min(img.shape[0], int(det_boxes[k, 3]))
+                    if x2 - x1 >= 12 and y2 - y1 >= 24:
                         hard_negs.append(self.extract_feature(img[y1:y2, x1:x2]))
+
+            print(
+                f"[INFO] Hard negative mining: {len(hard_negs)} hard negatives, "
+                f"{skipped_people} detections skipped because they were real people."
+            )
 
             if len(hard_negs) > 0:
                 hard_negs_arr = np.array(hard_negs, dtype=np.float32)
@@ -182,7 +243,10 @@ class HogSvmPedestrianDetector(BaseDetector):
         if save_path:
             out_file = Path(save_path)
             out_file.parent.mkdir(parents=True, exist_ok=True)
-            joblib.dump({"svm_detector": primal_vector, "C": c_param, "seed": seed}, out_file)
+            joblib.dump(
+                {"svm_detector": primal_vector, "C": c_param, "seed": seed, "upscale": self.upscale},
+                out_file,
+            )
             print(f"[SUCCESS] Saved trained HOG+SVM Pedestrian detector to {out_file}")
 
         return svm
