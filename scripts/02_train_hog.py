@@ -43,7 +43,7 @@ def main() -> None:
         "--hard-neg-images", type=int, default=200,
         help="How many training images are used for hard negative mining",
     )
-    parser.add_argument("--mining-rounds", type=int, default=3, help="Rounds of hard negative mining")
+    parser.add_argument("--mining-rounds", type=int, default=4, help="Rounds of hard negative mining")
     parser.add_argument(
         "--max-negs-per-image", type=int, default=30,
         help="Max hard negatives taken from one image in one round",

@@ -256,6 +256,7 @@ class HogSvmPedestrianDetector(BaseDetector):
         person_aspect: Optional[float] = None,
         mining_rounds: int = 3,
         max_negs_per_image: int = 30,
+        easy_neg_margin: float = -1.0,
     ) -> LinearSVC:
         """Trains Linear SVM on HOG features with several rounds of Hard Negative Mining.
 
@@ -296,14 +297,18 @@ class HogSvmPedestrianDetector(BaseDetector):
                 print(f"[INFO] Saved model after {stage} to {out_file} ({time.time() - t0:.0f}s)", flush=True)
             return vec
 
-        X_pos = [self.extract_feature(p) for p in pos_patches]
-        X_neg = [self.extract_feature(n) for n in neg_patches]
-
-        X = np.array(X_pos + X_neg, dtype=np.float32)
-        y = np.concatenate([
-            np.ones(len(X_pos), dtype=np.int32),
-            np.zeros(len(X_neg), dtype=np.int32),
-        ])
+        n_pos, n_neg = len(pos_patches), len(neg_patches)
+        X = np.empty((n_pos + n_neg, self.hog.getDescriptorSize()), dtype=np.float32)
+        for k, p in enumerate(pos_patches):
+            X[k] = self.extract_feature(p)
+        for k, n in enumerate(neg_patches):
+            X[n_pos + k] = self.extract_feature(n)
+        y = np.concatenate([np.ones(n_pos, dtype=np.int32), np.zeros(n_neg, dtype=np.int32)])
+        # The image crops are not needed anymore after we have the features. They take
+        # around 1 GB, and Colab ran out of RAM in the last round, so we free them here
+        # (this also empties the lists of the caller).
+        pos_patches.clear()
+        neg_patches.clear()
 
         svm = LinearSVC(C=c_param, class_weight="balanced", random_state=seed, max_iter=5000)
         primal_vector = fit_and_save("initial training")
@@ -360,9 +365,18 @@ class HogSvmPedestrianDetector(BaseDetector):
             if len(hard_negs) == 0:
                 break
 
-            hard_negs_arr = np.array(hard_negs, dtype=np.float32)
-            X = np.concatenate([X, hard_negs_arr], axis=0)
-            y = np.concatenate([y, np.zeros(len(hard_negs), dtype=np.int32)], axis=0)
+            # Keep the training set small: negatives that the current model already
+            # rejects with a big margin (score < easy_neg_margin) don't help anymore,
+            # so we drop them (like the "data mining" cache in Felzenszwalb et al.).
+            # Without this, the set grew every round and Colab ran out of RAM.
+            neg_idx = np.where(y == 0)[0]
+            easy = svm.decision_function(X[neg_idx]) < easy_neg_margin
+            keep = np.ones(len(y), dtype=bool)
+            keep[neg_idx[easy]] = False
+            X = np.concatenate([X[keep], np.array(hard_negs, dtype=np.float32)], axis=0)
+            y = np.concatenate([y[keep], np.zeros(len(hard_negs), dtype=np.int32)], axis=0)
+            del hard_negs
+            print(f"[INFO] Dropped {int(easy.sum())} easy negatives, training set is now {len(y)} samples.", flush=True)
             primal_vector = fit_and_save(f"mining round {rnd + 1}/{mining_rounds}")
 
         if save_path:
