@@ -6,6 +6,7 @@ success criterion from the project proposal.
 """
 
 import argparse
+import json
 from pathlib import Path
 import sys
 import time
@@ -36,6 +37,7 @@ def main() -> None:
     parser.add_argument("--warmup", type=int, default=5, help="Warm-up iterations")
     parser.add_argument("--runs", type=int, default=20, help="Timed benchmark iterations")
     parser.add_argument("--device", type=str, default=None)
+    parser.add_argument("--output-json", type=str, default="results/speed_benchmark.json")
     args = parser.parse_args()
 
     with open(args.config, "r", encoding="utf-8") as f:
@@ -87,6 +89,8 @@ def main() -> None:
     print(f"{'Pipeline':<44} | {'Det (ms)':>9} | {'Depth (ms)':>10} | {'Total (ms)':>10} | {'FPS':>7}")
     print("-" * 90)
 
+    results_dict = {"hardware": hw_name, "device": device, "warmup": args.warmup, "runs": args.runs, "pipelines": {}}
+
     for pipe in pipelines:
         for _ in range(args.warmup):
             pipe.run_frame(dummy_img, focal_length_px=721.54, gt_sparse_depth=dummy_gt_depth)
@@ -112,8 +116,19 @@ def main() -> None:
         m_tot = float(np.mean(total_times))
         fps = 1000.0 / max(1e-3, m_tot)
         print(f"{pipe.name:<44} | {m_det:>9.2f} | {m_dep:>10.2f} | {m_tot:>10.2f} | {fps:>7.2f}")
+        results_dict["pipelines"][pipe.name] = {
+            "detector_ms": m_det,
+            "depth_ms": m_dep,
+            "total_ms": m_tot,
+            "fps": fps,
+        }
 
     print("=" * 90)
+    out_json = Path(args.output_json)
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    with open(out_json, "w", encoding="utf-8") as f:
+        json.dump(results_dict, f, indent=2)
+    print(f"[SUCCESS] Saved speed benchmark to {out_json}")
 
 
 if __name__ == "__main__":
