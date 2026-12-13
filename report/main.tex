@@ -1,0 +1,331 @@
+\documentclass[journal]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{url}
+\usepackage{hyperref}
+
+\begin{document}
+
+\title{Monocular Obstacle Detection and Distance Estimation for Assistive Navigation}
+
+\author{Esma Nehir Vardar, Ali Raza Mustafa, and Emirhan Tarlaba\c{s}\i%
+\thanks{All authors are with the Department of Computer Science, \"{O}zye\u{g}in University, Istanbul, Turkey (CS 423 Computer Vision, Fall 2026, Track A). Student IDs: S040236, S026665, S033747.}}
+
+\markboth{CS 423 Computer Vision -- Fall 2026 Term Project (Track A)}%
+{Vardar \MakeLowercase{\textit{et al.}}: Monocular Obstacle Detection and Distance Estimation for Assistive Navigation}
+
+\maketitle
+
+% ==============================================================================
+% 2. ABSTRACT (<= 200 words)
+% ==============================================================================
+\begin{abstract}
+Assistive navigation for visually impaired individuals requires identifying surrounding obstacles and estimating their metric distances reliably without bulky or expensive depth sensors. In this study, we investigate single-RGB-camera obstacle detection and distance estimation on the KITTI benchmark under a unified, zero-leakage drive-sequence evaluation protocol. We compare three complete pipelines: (1) our main pipeline combining fine-tuned YOLOv10-Nano with the zero-shot metric outdoor checkpoint of Depth Anything V2; (2) a secondary pipeline pairing fine-tuned YOLOv8-Nano with MiDaS Small aligned per-image to ground-truth LiDAR depth via least-squares scale-and-shift fitting; and (3) a classical baseline using Dalal and Triggs HOG+SVM pedestrian detection with pinhole-geometry distance estimation. Across three random seeds on the held-out test split (1,431 frames), YOLOv10-Nano achieves $0.624 \pm 0.008$ mAP@0.5 ($0.420 \pm 0.007$ mAP@0.5:0.95), outperforming YOLOv8-Nano ($0.597 \pm 0.023$) and surpassing HOG+SVM ($0.010$ pedestrian AP@0.5) by over $50\times$. Despite MiDaS receiving per-image ground-truth LiDAR alignment, Depth Anything V2 achieves 64.7\% lower pixel-level AbsRel ($0.139$ vs.\ $0.394$) and 64.4\% lower object-level AbsRel ($0.131$ vs.\ $0.368$). On an NVIDIA Tesla T4 GPU, Pipeline~2 runs in real time at $23.4$\,FPS while Pipeline~1 runs at $3.05$\,FPS ($14.8$\,FPS on an A100), revealing a clear accuracy-latency trade-off dominated by transformer depth inference.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Monocular depth estimation, object detection, assistive navigation, YOLOv10, Depth Anything V2, MiDaS, HOG+SVM, KITTI.
+\end{IEEEkeywords}
+
+% ==============================================================================
+% 3. INTRODUCTION
+% ==============================================================================
+\section{Introduction}
+\IEEEPARstart{A}{ccording} to the World Health Organization, at least 2.2 billion people worldwide experience near or distance vision impairment~\cite{who2026}. Independent outdoor navigation remains a major challenge for visually impaired individuals: detecting that an obstacle is present is only half of the problem, because safe path planning also requires knowing how far away that obstacle is. Dedicated depth sensors such as LiDAR or stereo rigs increase hardware cost, power consumption, and calibration complexity, whereas a single RGB camera is already ubiquitous on smartphones and wearable devices.
+
+Extracting both semantic obstacle categories and metric distances from a single RGB image requires coupling two computer vision tasks: 2D object detection and monocular depth estimation. Classical methods such as Histograms of Oriented Gradients (HOG) with a linear Support Vector Machine (SVM)~\cite{dalal2005hog} paired with pinhole camera geometry require minimal compute but rely on rigid height assumptions and hand-crafted features. Modern lightweight deep detectors such as YOLOv8-Nano~\cite{jocher2023yolov8} and YOLOv10-Nano~\cite{wang2024yolov10} detect multiple street obstacle classes in real time, while foundation monocular depth networks differ fundamentally in output space: MiDaS~\cite{ranftl2022midas} predicts relative inverse depth requiring external scale-shift alignment, whereas the outdoor metric checkpoint of Depth Anything V2~\cite{yang2024depthanythingv2} directly predicts dense depth in meters.
+
+In this Track A application project, we formulate and rigorously evaluate monocular obstacle detection and distance estimation on the KITTI 2D Object Detection and LiDAR benchmark~\cite{geiger2012kitti}. Because KITTI is captured from a vehicle-mounted camera, our findings quantify benchmark performance on outdoor street scenes and provide a stepping stone toward pedestrian-viewpoint assistive navigation. Our main contributions are:
+\begin{enumerate}
+    \item A unified, reproducible evaluation framework comparing two deep learning pipelines and a classical HOG+SVM + pinhole baseline under a strict \textit{drive-sequence} train/validation/test split that eliminates neighboring-frame data leakage.
+    \item Multi-seed statistical evaluation (3 random seeds) of YOLOv10-Nano and YOLOv8-Nano on KITTI, paired with pixel-level (27.3M LiDAR points) and matched object-level ($\text{IoU} \ge 0.5$) metric distance analysis.
+    \item Two targeted ablation studies validating our proposal's fallback plans: (a) input resolution and training-schedule ablation ($640$\,px vs.\ $1280$\,px + cosine LR + close-mosaic) to address small-object detection, and (b) bounding-box background depth filtering strategies (\texttt{full\_median}, \texttt{center\_crop\_median}, and \texttt{trimmed\_lower\_median}).
+\end{enumerate}
+
+% ==============================================================================
+% 4. RELATED WORK
+% ==============================================================================
+\section{Related Work}
+\subsection{Classical vs.\ Deep Object Detection}
+Dalal and Triggs~\cite{dalal2005hog} introduced HOG descriptors combined with a linear SVM classifier as a foundational pedestrian detector. While interpretable and lightweight, sliding-window HOG detectors degrade sharply under partial occlusion, articulation, and small object scales. Single-stage convolutional detectors, particularly the YOLO family, revolutionized real-time detection by predicting bounding boxes and class probabilities in one forward pass. YOLOv8~\cite{jocher2023yolov8} adopts an anchor-free decoupled head with Non-Maximum Suppression (NMS), whereas YOLOv10~\cite{wang2024yolov10} introduces consistent dual assignments to enable NMS-free end-to-end inference with reduced latency overhead~\cite{ultralytics2024docs}.
+
+\subsection{Monocular Depth and Distance Estimation}
+Early geometric approaches estimate object distance via pinhole projection $Z = f \cdot H / h$ using known camera focal length $f$ and assumed canonical object height $H$. However, fixed-height assumptions fail for children, seated persons, or truncated boxes. Learning-based monocular depth models overcome this limitation by inferring dense depth cues (perspective, texture gradients, occlusion, and object priors) from raw pixels. MiDaS~\cite{ranftl2022midas} trains on mixed datasets with a scale- and shift-invariant loss, producing strong zero-shot relative disparity that must be aligned to metric scale. Depth Anything V2~\cite{yang2024depthanythingv2} scales synthetic teacher supervision with large-scale unlabeled real imagery and provides fine-tuned outdoor metric checkpoints (e.g., Virtual KITTI 2) that output absolute depth in meters without test-time alignment. Unlike studies that evaluate detection and depth in isolation, our work benchmarks their end-to-end integration, box-to-distance aggregation, and runtime trade-offs on identical street scenes.
+
+% ==============================================================================
+% 5. DATA
+% ==============================================================================
+\section{Data}
+\subsection{KITTI Benchmark and Preprocessing}
+We use the official KITTI 2D Object Detection benchmark~\cite{geiger2012kitti}, comprising 7,481 labeled outdoor street images ($1242 \times 375$ resolution) with camera calibration matrices and synchronized 64-beam Velodyne LiDAR point clouds. We target three obstacle classes critical to street navigation: \texttt{Car}, \texttt{Pedestrian}, and \texttt{Cyclist}. Other categories (\texttt{Van}, \texttt{Truck}, \texttt{Tram}, \texttt{Misc}, \texttt{DontCare}) are excluded from the target labels.
+
+To obtain ground-truth sparse metric depth maps for every frame, 3D Velodyne points $\mathbf{X}_{\text{velo}} = [x, y, z, 1]^T$ in front of the sensor ($x > 0.1$\,m) are projected into the left color camera (\texttt{image\_2}) plane via:
+\begin{equation}
+    \mathbf{y}_{\text{img}} = \mathbf{P}_2 \, \mathbf{R}_{0\_\text{rect}} \, \mathbf{Tr}_{\text{velo\_to\_cam}} \, \mathbf{X}_{\text{velo}},
+\end{equation}
+retaining valid depths in $[10^{-3}, 80.0]$\,m and resolving pixel collisions by keeping the nearest (minimum-depth) return.
+
+\subsection{Zero-Leakage Drive-Sequence Split}
+Randomly splitting KITTI images causes severe data leakage because consecutive video frames from the same driving sequence appear in both training and test sets. Using the KITTI devkit mapping files (\texttt{train\_rand.txt} and \texttt{train\_mapping.txt}), we group all 7,481 frames strictly by their source drive sequence and partition entire drives into approximately 70\% training, 10\% validation, and 20\% test sets:
+\begin{itemize}
+    \item \textbf{Train split:} 5,247 images (hyperparameter learning and detector fine-tuning).
+    \item \textbf{Validation split:} 803 images (4,371 labeled instances: 3,394 \texttt{Car}, 663 \texttt{Pedestrian}, 314 \texttt{Cyclist}; used exclusively for model selection and early stopping).
+    \item \textbf{Test split:} 1,431 images (27,275,374 valid LiDAR pixels; held out and used once for final evaluation).
+\end{itemize}
+Programmatic set-disjointness assertions verify zero drive overlap across splits.
+
+\subsection{Data Ethics, Licensing, and Bias}
+KITTI is publicly released under the Creative Commons Attribution-NonCommercial-ShareAlike 3.0 License for academic research. We do not collect new human-subject data. We note two dataset biases relevant to assistive navigation: (1) severe class imbalance (\texttt{Car} constitutes $\sim$78\% of instances vs.\ $\sim$15\% \texttt{Pedestrian} and $\sim$7\% \texttt{Cyclist}), which motivates per-class mAP reporting; and (2) viewpoint bias, as KITTI is recorded from a car roof in daytime German streets rather than a chest- or head-mounted pedestrian camera.
+
+% ==============================================================================
+% 6. METHODS
+% ==============================================================================
+\section{Methods}
+We implement all three pipelines inside a unified modular codebase so that data loading, LiDAR projection, IoU matching, and metric computation are identical across methods.
+
+\subsection{Pipeline 1 (Main): YOLOv10-Nano + Depth Anything V2}
+\textbf{Detector:} We fine-tune pretrained \texttt{YOLOv10-Nano}~\cite{wang2024yolov10} via Ultralytics~\cite{ultralytics2024docs} on our 3-class KITTI training split. To handle KITTI's wide panoramic aspect ratio ($1242 \times 375$) without crushing small pedestrians vertically, we train at \texttt{imgsz=1280} (preserving near-native $1280 \times 384$ detail) with batch size 16, cosine learning-rate scheduling (\texttt{cos\_lr=True}), mosaic disabling in the final 15 epochs (\texttt{close\_mosaic=15}), and early stopping (\texttt{patience=15}) over 60 epochs. Training is repeated across three seeds ($42, 123, 999$).
+
+\textbf{Depth Estimator:} We use the official \texttt{Depth-Anything-V2-Metric-Outdoor-Small} checkpoint~\cite{yang2024depthanythingv2} (trained on Virtual KITTI 2) directly in zero-shot mode without fine-tuning or test-time ground-truth alignment. Predicted depth maps are bicubically upsampled to native image resolution and clipped to $[10^{-3}, 80.0]$\,m.
+
+\subsection{Pipeline 2 (Secondary): YOLOv8-Nano + MiDaS Small Aligned}
+\textbf{Detector:} \texttt{YOLOv8-Nano}~\cite{jocher2023yolov8} is fine-tuned under the exact same hyperparameters, splits, and three random seeds ($42, 123, 999$) as Pipeline~1.
+
+\textbf{Depth Estimator \& Alignment:} \texttt{MiDaS\_small}~\cite{ranftl2022midas} outputs relative inverse depth (disparity) $\hat{d}_{\text{rel}}$. For each test frame, we fit a least-squares scale $s$ and shift $t$ against the frame's ground-truth sparse LiDAR depth $d_{\text{gt}}$ on valid LiDAR pixels $\Omega$:
+\begin{equation}
+    (s^*, t^*) = \arg\min_{s, t} \sum_{p \in \Omega} \left( s \, \hat{d}_{\text{rel}}(p) + t - \frac{1}{d_{\text{gt}}(p)} \right)^2,
+\end{equation}
+and recover metric depth $\hat{Z}(p) = \left(\max\left(\frac{1}{80}, \, s^* \hat{d}_{\text{rel}}(p) + t^*\right)\right)^{-1}$. As stated in our proposal, this per-image oracle alignment gives MiDaS an explicit advantage that Depth Anything V2 does not receive.
+
+\subsection{Pipeline 3 (Classical Baseline): HOG+SVM + Pinhole Geometry}
+Following Dalal and Triggs~\cite{dalal2005hog}, we extract $64 \times 128$ HOG descriptors (3,780 dimensions) from KITTI \texttt{Pedestrian} crops (augmented with horizontal flips) and random background patches, train a class-balanced linear SVM (\texttt{LinearSVC}) with one round of hard negative mining, and run multi-scale sliding-window detection with NMS. Because HOG+SVM is restricted to pedestrians, Pipeline~3 is compared fairly on the \texttt{Pedestrian} class. Distance is estimated via the pinhole model:
+\begin{equation}
+    Z = \frac{f_y \cdot H}{h},
+\end{equation}
+where $f_y = \mathbf{P}_2[1,1]$ is the vertical focal length from each frame's KITTI calibration file, $h = y_{\max} - y_{\min}$ is the predicted box height in pixels, and $H = 1.70$\,m is the assumed pedestrian height.
+
+\subsection{Bounding-Box Distance Aggregation Strategies}
+Raw 2D bounding boxes include background pixels (sky, road, or walls) around the obstacle silhouette. To mitigate background contamination (our proposal's second fallback plan), we evaluate three aggregation strategies over the dense depth map inside each predicted box:
+\begin{enumerate}
+    \item \texttt{full\_median}: median of all valid pixels inside the box.
+    \item \texttt{center\_crop\_median}: median over the central 50\% width and height sub-box.
+    \item \texttt{trimmed\_lower\_median}: filters out the farthest 40\% of pixels (background) and takes the median of the foreground cluster between the 15th and 60th depth percentiles.
+\end{enumerate}
+
+% ==============================================================================
+% 7. EXPERIMENTAL RESULTS
+% ==============================================================================
+\section{Experimental Results}
+
+\subsection{Experimental Setup and Computational Budget}
+Deep detector fine-tuning (6 YOLO runs across 3 random seeds for \texttt{YOLOv10-Nano} and \texttt{YOLOv8-Nano}) was executed on Google Colab using an NVIDIA A100 GPU ($\sim$15--20 minutes per 60-epoch seed at \texttt{imgsz=1280}, totaling $\sim$2 hours of GPU compute). The classical HOG+SVM baseline trained in $\sim$3 minutes on CPU. For fair hardware comparison, all three pipelines were benchmarked end-to-end on the exact same \textbf{NVIDIA Tesla T4 GPU} (20 warm-up iterations followed by 100 CUDA-synchronized timed runs via \texttt{05\_benchmark\_speed.py}). Detection accuracy is measured using COCO-style 101-point interpolated AP at $\text{IoU}=0.5$ and $\text{IoU}=0.5{:}0.95$. Pixel-level depth is evaluated on all 27,275,374 valid LiDAR returns using AbsRel, RMSE (m), and threshold accuracy $\delta_1 = \text{\% of pixels with } \max(\hat{d}/d, d/\hat{d}) < 1.25$. System-level object distance error is computed strictly on predicted boxes matched to same-class ground-truth boxes at $\text{IoU} \ge 0.5$.
+
+\subsection{Object Detection Comparison (Multi-Seed Variability)}
+Table~\ref{tab:detection} summarizes test-set detection accuracy across three random seeds ($42, 123, 999$). \texttt{YOLOv10-Nano} consistently outperforms \texttt{YOLOv8-Nano} across every class, achieving $0.6243 \pm 0.0080$ overall mAP@0.5 vs.\ $0.5967 \pm 0.0227$ for \texttt{YOLOv8-Nano}, with nearly $3\times$ lower cross-seed standard deviation. Both detectors excel on \texttt{Car} ($\sim$0.84 AP@0.5), whereas \texttt{Pedestrian} ($\sim$0.54) and \texttt{Cyclist} ($0.483$ vs.\ $0.411$) remain harder due to smaller pixel footprints, occlusion, and dataset imbalance.
+
+\begin{table}[t]
+\centering
+\caption{Test-Set Object Detection Accuracy (1,431 Frames, 3 Seeds: 42, 123, 999; Mean $\pm$ Std).}
+\label{tab:detection}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\multirow{2}{*}{\textbf{Class}} & \multicolumn{2}{c}{\textbf{YOLOv10-Nano (P1)}} & \multicolumn{2}{c}{\textbf{YOLOv8-Nano (P2)}} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5}
+ & \textbf{AP@0.5} & \textbf{AP@0.5:0.95} & \textbf{AP@0.5} & \textbf{AP@0.5:0.95} \\
+\midrule
+Car        & \textbf{0.843 $\pm$ 0.007} & \textbf{0.657 $\pm$ 0.008} & 0.841 $\pm$ 0.014 & 0.642 $\pm$ 0.011 \\
+Pedestrian & \textbf{0.546 $\pm$ 0.023} & \textbf{0.321 $\pm$ 0.016} & 0.538 $\pm$ 0.019 & 0.301 $\pm$ 0.019 \\
+Cyclist    & \textbf{0.483 $\pm$ 0.007} & \textbf{0.283 $\pm$ 0.013} & 0.411 $\pm$ 0.044 & 0.252 $\pm$ 0.035 \\
+\midrule
+\textbf{mAP (All)} & \textbf{0.624 $\pm$ 0.008} & \textbf{0.420 $\pm$ 0.007} & 0.597 $\pm$ 0.023 & 0.398 $\pm$ 0.019 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Monocular Depth and Object-Distance Accuracy}
+Table~\ref{tab:depth_object} compares pixel-level LiDAR depth and matched object-level distance accuracy (Seed~42 checkpoints with \texttt{center\_crop\_median}). Even though MiDaS Small is aligned per-image against ground-truth LiDAR depth, Depth Anything V2 Metric Outdoor achieves \textbf{64.7\% lower pixel-level AbsRel} ($0.1392$ vs.\ $0.3942$), \textbf{41.3\% lower pixel RMSE} ($5.336$\,m vs.\ $9.086$\,m), and nearly double the $\delta_1$ accuracy ($80.6\%$ vs.\ $40.9\%$). On matched obstacles (5,478 objects for P1; 5,395 for P2), Pipeline~1 reduces overall object-distance AbsRel by \textbf{64.4\%} ($0.1311$ vs.\ $0.3681$) and RMSE by \textbf{55.0\%} ($4.498$\,m vs.\ $10.000$\,m), exceeding our proposal's $\ge 10\%$ AbsRel improvement criterion by a wide margin.
+
+\begin{table}[t]
+\centering
+\caption{Pixel-Level Depth (27.3M LiDAR Pixels) and Object-Level Distance Error ($\text{IoU} \ge 0.5$) on the Test Split.}
+\label{tab:depth_object}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}llccc@{}}
+\toprule
+\textbf{Evaluation Level} & \textbf{Pipeline} & \textbf{AbsRel $\downarrow$} & \textbf{RMSE (m) $\downarrow$} & \textbf{$\delta < 1.25$ $\uparrow$} \\
+\midrule
+\multirow{2}{*}{Pixel Depth (LiDAR)} & P1: DA-V2 Metric & \textbf{0.139} & \textbf{5.336} & \textbf{0.806} \\
+ & P2: MiDaS Aligned* & 0.394 & 9.086 & 0.409 \\
+\midrule
+\multirow{2}{*}{Object: Car} & P1 ($N=5007$) & \textbf{0.118} & \textbf{4.408} & \textbf{0.896} \\
+ & P2 ($N=4939$) & 0.360 & 10.235 & 0.426 \\
+\midrule
+\multirow{3}{*}{Object: Pedestrian} & P1 ($N=297$) & 0.271 & 3.524 & 0.485 \\
+ & P2 ($N=320$) & 0.502 & 7.279 & 0.291 \\
+ & P3: HOG+Pinhole ($N=42$)$^\dagger$ & \textbf{0.152} & \textbf{2.137} & \textbf{0.762} \\
+\midrule
+\multirow{2}{*}{Object: Cyclist} & P1 ($N=174$) & \textbf{0.273} & 7.527 & 0.448 \\
+ & P2 ($N=136$) & 0.355 & \textbf{6.154} & \textbf{0.456} \\
+\midrule
+\multirow{2}{*}{\textbf{Object: All Classes}} & \textbf{P1 ($N=5478$)} & \textbf{0.131} & \textbf{4.498} & \textbf{0.859} \\
+ & P2 ($N=5395$) & 0.368 & 10.000 & 0.419 \\
+\bottomrule
+\multicolumn{5}{l}{\footnotesize *MiDaS receives per-image ground-truth LiDAR scale-shift alignment.}\\
+\multicolumn{5}{l}{\footnotesize $^\dagger$P3 matches only 42 close, unoccluded pedestrians (selection bias; see Sec.~\ref{sec:ped_fps}).}
+\end{tabular}
+\end{table}
+
+\subsection{Pedestrian-Only Comparison and Runtime Benchmark}
+\label{sec:ped_fps}
+Table~\ref{tab:pedestrian_fps} presents the fair pedestrian-only comparison and synchronized single-GPU latency breakdown across all three pipelines on an NVIDIA Tesla T4 GPU.
+
+\textbf{Detection vs.\ Conditional Distance Selection Bias:} On the \texttt{Pedestrian} class, \texttt{YOLOv10-Nano} ($0.546$ AP@0.5, $N=297$ matched pedestrians) and \texttt{YOLOv8-Nano} ($0.538$ AP@0.5, $N=320$) outperform the classical \texttt{HOG+SVM} baseline ($0.010$ AP@0.5, $N=42$) by over $50\times$. Notably, Pipeline~3 exhibits a lower conditional object-distance RMSE ($2.137$\,m vs.\ $3.524$\,m for P1). However, this is a classic \textit{detection selection bias}: because the $64 \times 128$ sliding-window HOG detector misses $\sim$86\% of pedestrians, it only detects the 42 closest, largest, fully unoccluded upright pedestrians---precisely the subset where the fixed-height pinhole assumption ($H=1.70$\,m) holds accurately. In contrast, Pipeline~1 detects 7$\times$ more pedestrians, including distant ($25$--$50$\,m) and partially occluded individuals where monocular depth estimation is inherently harder.
+
+\textbf{Runtime Bottleneck Analysis:} Table~\ref{tab:pedestrian_fps} isolates detector and depth runtimes on the Tesla T4. Both YOLO detectors run well above real time ($14.3$\,ms for YOLOv10n; $11.2$\,ms for YOLOv8n). However, \texttt{Depth Anything V2} ViT-Small in unoptimized FP32 PyTorch takes $313.7$\,ms (95.6\% of Pipeline~1's latency), limiting Pipeline~1 to $3.05$\,FPS on T4 (and $14.83$\,FPS on A100). Conversely, the lightweight CNN-based \texttt{MiDaS Small} takes only $31.4$\,ms, enabling Pipeline~2 to reach $23.42$\,FPS on T4 ($28.43$\,FPS on A100), exceeding our $15$\,FPS target. Classical \texttt{HOG+SVM} is the slowest overall ($337.0$\,ms, $2.97$\,FPS) due to CPU multi-scale sliding-window scanning, even though pinhole math takes $<0.01$\,ms.
+
+\begin{table*}[t]
+\centering
+\caption{Fair Pedestrian-Only Comparison and Synchronized Single-GPU Runtime Benchmark (NVIDIA Tesla T4, 100 Runs).}
+\label{tab:pedestrian_fps}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Pipeline} & \textbf{Ped AP@0.5 $\uparrow$} & \textbf{Matched ($N$)} & \textbf{Ped AbsRel $\downarrow$} & \textbf{Ped RMSE $\downarrow$} & \textbf{Det (ms)} & \textbf{Depth (ms)} & \textbf{Total FPS (T4 / A100)} \\
+\midrule
+P1: YOLOv10n + DA-V2 Metric & \textbf{0.546} & 297 & 0.271 & 3.524\,m & 14.33 & 313.71 & 3.05 / 14.83 \\
+P2: YOLOv8n + MiDaS Aligned & 0.538 & \textbf{320} & 0.502 & 7.279\,m & \textbf{11.20} & 31.41 & \textbf{23.42} / \textbf{28.43} \\
+P3: HOG+SVM + Pinhole       & 0.010 & 42$^\dagger$ & \textbf{0.152}$^\dagger$ & \textbf{2.137\,m}$^\dagger$ & 336.96 & \textbf{0.005} & 2.97 / -- \\
+\bottomrule
+\multicolumn{8}{l}{\footnotesize $^\dagger$Computed only on the 42 easiest close-range pedestrians detected by HOG+SVM (severe detection selection bias).}
+\end{tabular}
+\end{table*}
+
+\subsection{Ablation Studies}
+\subsubsection{Input Resolution and Training Schedule ($640$\,px vs.\ $1280$\,px)}
+Training YOLOv10-Nano at the default \texttt{imgsz=640} squashes KITTI's $1242 \times 375$ frames to $640 \times 192$, severely degrading small-object recall and causing validation overfitting after epoch 25. Table~\ref{tab:ablation_res} validates our fallback plan under fixed Seed~42 on the test split: upgrading to \texttt{imgsz=1280} with cosine LR and \texttt{close\_mosaic=15} raises overall mAP@0.5 by \textbf{+7.6 points} ($0.539 \rightarrow 0.615$) and \texttt{Cyclist} AP@0.5 by \textbf{+16.7 points} ($0.307 \rightarrow 0.474$) at a negligible detector latency cost of $+0.56$\,ms ($78.0 \rightarrow 74.7$\,FPS).
+
+\begin{table}[t]
+\centering
+\caption{Ablation 1: Input Resolution \& Training Schedule on YOLOv10-Nano (Fixed Seed = 42, Test Split).}
+\label{tab:ablation_res}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Configuration} & \textbf{Car AP50} & \textbf{Ped AP50} & \textbf{Cyc AP50} & \textbf{mAP@0.5} & \textbf{Det FPS} \\
+\midrule
+640\,px (Baseline) & 0.791 & 0.520 & 0.307 & 0.539 & \textbf{78.0} \\
+\textbf{1280\,px + CosLR} & \textbf{0.844} & \textbf{0.528} & \textbf{0.474} & \textbf{0.615} & 74.7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Bounding-Box Background Depth Filtering}
+Table~\ref{tab:ablation_bbox} compares our three bounding-box distance extraction strategies. Filtering out distant background pixels via \texttt{trimmed\_lower\_median} (15th--60th percentile median) yields the lowest error on both pipelines, reducing Pipeline~1 object AbsRel by \textbf{17.4\%} ($0.1519 \rightarrow 0.1255$) and RMSE by $0.48$\,m ($4.753 \rightarrow 4.275$\,m) compared to naive \texttt{full\_median}.
+
+\begin{table}[t]
+\centering
+\caption{Ablation 2: Bounding-Box Depth Aggregation Strategies (All Matched Objects, Test Split).}
+\label{tab:ablation_bbox}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llccc@{}}
+\toprule
+\textbf{Pipeline} & \textbf{Box Strategy} & \textbf{AbsRel $\downarrow$} & \textbf{RMSE (m) $\downarrow$} & \textbf{$\delta_1$ $\uparrow$} \\
+\midrule
+\multirow{3}{*}{P1 (DA-V2)} & \texttt{full\_median} & 0.152 & 4.753 & 0.829 \\
+ & \texttt{center\_crop\_median} & 0.131 & 4.498 & 0.859 \\
+ & \textbf{\texttt{trimmed\_lower\_median}} & \textbf{0.125} & \textbf{4.275} & \textbf{0.866} \\
+\midrule
+\multirow{3}{*}{P2 (MiDaS)} & \texttt{full\_median} & 0.370 & 9.992 & 0.419 \\
+ & \texttt{center\_crop\_median} & 0.368 & 10.000 & 0.419 \\
+ & \textbf{\texttt{trimmed\_lower\_median}} & \textbf{0.349} & \textbf{9.826} & \textbf{0.434} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Qualitative Visualizations and Failure-Case Analysis}
+% Uncomment and upload images from Drive `results/` to Overleaf:
+% \begin{figure}[t]
+%     \centering
+%     \includegraphics[width=\linewidth]{figures/distance_error_analysis.png}
+%     \caption{Predicted vs.\ ground-truth object distance scatter and AbsRel error by distance bucket (Near 0--15\,m, Mid 15--30\,m, Far 30--80\,m).}
+%     \label{fig:error_analysis}
+% \end{figure}
+%
+% \begin{figure*}[t]
+%     \centering
+%     \includegraphics[width=0.49\linewidth]{figures/mixed_ped_car_000228.png}
+%     \includegraphics[width=0.49\linewidth]{figures/challenging_occluded_000598.png}
+%     \caption{Qualitative examples from the test split showing detected obstacles, metric distances, and Depth Anything V2 heatmaps on (left) mixed pedestrian-car scene and (right) occluded failure case.}
+%     \label{fig:qualitative}
+% \end{figure*}
+
+Inspecting our curated qualitative outputs (\texttt{mixed\_ped\_car\_000228}, \texttt{pedestrian\_multi\_000384}, and \texttt{challenging\_occluded\_000598}) reveals three recurring failure modes:
+\begin{enumerate}
+    \item \textbf{Higher Pedestrian/Cyclist Depth Error:} Although \texttt{Car} achieves $0.118$ AbsRel, \texttt{Pedestrian} ($0.272$) and \texttt{Cyclist} ($0.273$) exhibit higher relative errors because slender silhouettes allow background pixels to enter even cropped boxes and receive fewer sparse LiDAR returns.
+    \item \textbf{Heavy Occlusion and Truncation:} Partially occluded pedestrians behind parked vehicles frequently suffer missed detections or distance bias toward the occluding foreground car.
+    \item \textbf{Far-Range MiDaS Distortion:} Because linear disparity alignment prioritizes dense near-range LiDAR points, MiDaS Small degrades severely beyond $25$\,m (reaching $10.0$\,m object RMSE), whereas Depth Anything V2 preserves consistent metric geometry across distance buckets.
+\end{enumerate}
+
+% ==============================================================================
+% 8. DISCUSSION AND CONCLUSION
+% ==============================================================================
+\section{Discussion and Conclusion}
+Our experiments demonstrate that coupling a lightweight NMS-free detector (\texttt{YOLOv10-Nano}) with a zero-shot metric depth network (\texttt{Depth Anything V2 Metric Outdoor}) provides a strong, practical foundation for single-camera obstacle distance estimation. Pipeline~1 achieves higher detection accuracy with lower cross-seed variance than Pipeline~2, reduces object distance AbsRel by 64.4\% without requiring any LiDAR alignment at inference time, and benefits markedly from both $1280$\,px training resolution ($+7.6$ mAP@0.5) and foreground-trimmed depth aggregation ($-17.4\%$ AbsRel).
+
+\textbf{Limitations and Future Work:} First, our synchronized T4 benchmark demonstrates a sharp accuracy-speed trade-off: Pipeline~1 achieves 64.4\% lower object-distance error than Pipeline~2, but its ViT-based depth network limits throughput to $3.05$\,FPS on T4 ($14.83$\,FPS on A100), falling short of our $15$\,FPS real-time goal on consumer GPUs. Exporting Depth Anything V2 to TensorRT/ONNX FP16 or reducing its input resolution (our proposal's runtime fallback plan) is the primary next step toward real-time deployment. Second, KITTI captures daytime vehicle-level viewpoints; deploying on wearable assistive devices requires domain adaptation to eye-level pedestrian cameras, sidewalks, staircases, and low-light conditions.
+
+% ==============================================================================
+% 9. CONTRIBUTION STATEMENT
+% ==============================================================================
+\section{Contribution Statement}
+\begin{itemize}
+    \item \textbf{Esma Nehir Vardar (S040236):} Repository architecture, drive-sequence split and LiDAR projection pipeline, Pipeline~1 (\texttt{YOLOv10-Nano} 3-seed training and \texttt{Depth Anything V2} integration), resolution and bounding-box filtering ablations, and report drafting.
+    \item \textbf{Ali Raza Mustafa (S026665):} Pipeline~2 (\texttt{YOLOv8-Nano} 3-seed fine-tuning and \texttt{MiDaS Small} per-image LiDAR scale-shift alignment), comparative depth error analysis, and report sections.
+    \item \textbf{Emirhan Tarlaba\c{s}\i{} (S033747):} Pipeline~3 classical baseline (\texttt{HOG+SVM} pedestrian detector with hard negative mining and pinhole-geometry distance model), unified single-GPU latency/FPS benchmarking, and failure-case analysis.
+\end{itemize}
+\textit{[Note: Review and adjust individual contribution lines before final submission to reflect exact team workload.]}
+
+% ==============================================================================
+% 10. ACKNOWLEDGEMENT OF AI TOOL USE
+% ==============================================================================
+\section{Acknowledgement of AI Tool Use}
+AI coding and writing assistants (Google Antigravity / Gemini) were used during this project to scaffold modular Python scripts, debug data-loading and evaluation code, and refine the LaTeX formatting and clarity of the final report. All generated code, experimental configurations, statistical computations, citations, and numerical results were thoroughly reviewed, executed, and validated independently by the authors on the KITTI dataset.
+
+% ==============================================================================
+% 11. REFERENCES
+% ==============================================================================
+\begin{thebibliography}{1}
+
+\bibitem{who2026}
+World Health Organization, ``Blindness and vision impairment,'' Fact Sheet, 2026. [Online]. Available: \url{https://www.who.int/news-room/fact-sheets/detail/blindness-and-visual-impairment}
+
+\bibitem{dalal2005hog}
+N.~Dalal and B.~Triggs, ``Histograms of oriented gradients for human detection,'' in \emph{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, vol.~1, 2005, pp.~886--893.
+
+\bibitem{wang2024yolov10}
+A.~Wang, H.~Chen, L.~Liu, K.~Chen, Z.~Lin, J.~Han, and G.~Ding, ``YOLOv10: Real-time end-to-end object detection,'' \emph{arXiv preprint arXiv:2405.14458}, 2024. Code: \url{https://github.com/ultralytics/ultralytics}
+
+\bibitem{jocher2023yolov8}
+G.~Jocher, A.~Chaurasia, and J.~Qiu, ``Ultralytics YOLOv8,'' 2023. [Online]. Available: \url{https://github.com/ultralytics/ultralytics}
+
+\bibitem{ranftl2022midas}
+R.~Ranftl, K.~Lasinger, D.~Hafner, K.~Schindler, and V.~Koltun, ``Towards robust monocular depth estimation: Mixing datasets for zero-shot cross-dataset transfer,'' \emph{IEEE Trans. Pattern Anal. Mach. Intell.}, vol.~44, no.~3, pp.~1623--1637, 2022. Code: \url{https://github.com/isl-org/MiDaS}
+
+\bibitem{yang2024depthanythingv2}
+L.~Yang, B.~Kang, Z.~Huang, Z.~Zhao, X.~Xu, J.~Feng, and H.~Zhao, ``Depth Anything V2,'' \emph{arXiv preprint arXiv:2406.09414}, 2024. Code: \url{https://github.com/DepthAnything/Depth-Anything-V2}
+
+\bibitem{geiger2012kitti}
+A.~Geiger, P.~Lenz, and R.~Urtasun, ``Are we ready for autonomous driving? The KITTI vision benchmark suite,'' in \emph{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2012, pp.~3354--3361. Dataset: \url{https://www.cvlibs.net/datasets/kitti/}
+
+\bibitem{ultralytics2024docs}
+Ultralytics, ``Ultralytics YOLO Docs: Models,'' 2024. [Online]. Available: \url{https://docs.ultralytics.com/}
+
+\end{thebibliography}
+
+\end{document}
