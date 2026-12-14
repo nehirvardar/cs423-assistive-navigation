@@ -18,6 +18,7 @@ I did not compare other values of C or the upscale on the full val split.
 | val | 803 | 663 | 227 | 0.069 | 0.105 | 2.62 m |
 | **test** | 1431 | 535 | 361 | **0.231** | **0.131** | **2.74 m** |
 
+- Other test values: AP@0.5:0.95 = 0.094, delta < 1.25 = 0.856 (361 matched pedestrians).
 - Real distance: LiDAR on test, KITTI 3D labels on val (LiDAR was not downloaded yet).
 - Distance errors use only the matched pedestrians.
 - The first version of the HOG code had AP 0.010 on test. Please do not use that number anymore.
