@@ -38,7 +38,11 @@ from src.detectors.yolo_detector import YoloDetector
 from src.evaluation.depth_metrics import evaluate_object_level_distance, evaluate_pixel_level_depth
 from src.evaluation.detection_metrics import evaluate_detection_metrics
 from src.evaluation.matching import MatchedObstaclePair, match_predictions_to_gt
-from src.evaluation.visualize import draw_obstacles_on_image, save_error_analysis_plots
+from src.evaluation.visualize import (
+    colorize_depth_map,
+    draw_obstacles_on_image,
+    save_error_analysis_plots,
+)
 from src.pipelines.box_distance import extract_distance_from_bbox
 from src.pipelines.runner import ObstacleDistancePipeline, ObstaclePrediction
 
@@ -164,16 +168,24 @@ def main() -> None:
     iou_thresh = float(eval_cfg["evaluation"]["iou_threshold"])
 
     all_gts_per_frame = []
-    gt_depths_per_frame = []
+    min_d = float(eval_cfg["evaluation"]["min_depth"])
+    max_d = float(eval_cfg["evaluation"]["max_depth"])
 
     preds_by_pipe: Dict[str, List[List[ObstaclePrediction]]] = {k: [] for k in pipelines}
-    depth_maps_by_pipe: Dict[str, List[np.ndarray]] = {k: [] for k in pipelines}
+    valid_pred_px_by_pipe: Dict[str, List[np.ndarray]] = {k: [] for k in pipelines}
+    valid_gt_px_by_pipe: Dict[str, List[np.ndarray]] = {k: [] for k in pipelines}
     matches_by_pipe: Dict[str, List[MatchedObstaclePair]] = {k: [] for k in pipelines}
     latencies_by_pipe: Dict[str, List[float]] = {k: [] for k in pipelines}
 
-    # For Ablation Study on Pipeline 1 (full_median vs center_crop_median vs trimmed_lower_median)
+    # For Ablation Study on dense-depth pipelines (full_median vs center_crop_median vs trimmed_lower_median)
     ablation_strategies = ["full_median", "center_crop_median", "trimmed_lower_median"]
-    ablation_matches: Dict[str, List[MatchedObstaclePair]] = {s: [] for s in ablation_strategies}
+    ablation_matches: Dict[str, Dict[str, List[MatchedObstaclePair]]] = {
+        k: {s: [] for s in ablation_strategies} for k in pipelines
+    }
+
+    # Diverse qualitative sample counters (prioritize Pedestrian & Cyclist scenes from distinct sequences)
+    qual_counts = {"pedestrian": 0, "cyclist": 0, "mixed": 0}
+    last_saved_idx = -50
 
     for idx, img_id in enumerate(tqdm(eval_ids, desc=f"Evaluating on {args.split} split")):
         img_path = img_dir / f"{img_id}.png"
@@ -189,7 +201,22 @@ def main() -> None:
         gt_sparse_depth = np.load(depth_npy) if depth_npy.exists() else np.zeros(img.shape[:2], dtype=np.float32)
 
         all_gts_per_frame.append(gt_objects)
-        gt_depths_per_frame.append(gt_sparse_depth)
+
+        gt_classes = {g.cls_name for g in gt_objects}
+        qual_tag = None
+        if idx - last_saved_idx >= 25:
+            if "Pedestrian" in gt_classes and "Car" in gt_classes and qual_counts["mixed"] < 4:
+                qual_tag = "mixed_ped_car"
+                qual_counts["mixed"] += 1
+            elif "Pedestrian" in gt_classes and qual_counts["pedestrian"] < 4:
+                qual_tag = "pedestrian"
+                qual_counts["pedestrian"] += 1
+            elif "Cyclist" in gt_classes and qual_counts["cyclist"] < 3:
+                qual_tag = "cyclist"
+                qual_counts["cyclist"] += 1
+
+        if qual_tag is not None:
+            last_saved_idx = idx
 
         vis_panels = []
         for p_key, pipe in pipelines.items():
@@ -200,7 +227,10 @@ def main() -> None:
             )
             preds_by_pipe[p_key].append(out.obstacles)
             if out.dense_depth_map is not None:
-                depth_maps_by_pipe[p_key].append(out.dense_depth_map)
+                vmask = (gt_sparse_depth >= min_d) & (gt_sparse_depth <= max_d) & (out.dense_depth_map >= min_d)
+                if np.any(vmask):
+                    valid_pred_px_by_pipe[p_key].append(out.dense_depth_map[vmask])
+                    valid_gt_px_by_pipe[p_key].append(gt_sparse_depth[vmask])
             latencies_by_pipe[p_key].append(out.total_time_ms)
 
             matched, _, _ = match_predictions_to_gt(
@@ -211,8 +241,8 @@ def main() -> None:
             )
             matches_by_pipe[p_key].extend(matched)
 
-            # Ablation study on Pipeline 1 bounding box depth aggregation
-            if p_key == "pipeline1" and out.dense_depth_map is not None:
+            # Ablation study on bounding box depth aggregation for dense-depth pipelines
+            if out.dense_depth_map is not None:
                 for strat in ablation_strategies:
                     strat_obs = []
                     for obs in out.obstacles:
@@ -236,14 +266,21 @@ def main() -> None:
                         gt_sparse_depth=gt_sparse_depth,
                         iou_threshold=iou_thresh,
                     )
-                    ablation_matches[strat].extend(m_strat)
+                    ablation_matches[p_key][strat].extend(m_strat)
 
-            if idx < 5:
+            if qual_tag is not None:
                 vis_panels.append(draw_obstacles_on_image(img, out, title=pipe.name))
+                if len(pipelines) == 1 and out.dense_depth_map is not None:
+                    vis_panels.append(
+                        colorize_depth_map(
+                            out.dense_depth_map,
+                            title=f"{pipe.name} - Metric Depth Map (Near=Warm, Far=Dark)",
+                        )
+                    )
 
-        if vis_panels:
+        if vis_panels and qual_tag is not None:
             stacked = np.vstack(vis_panels)
-            cv2.imwrite(str(qual_dir / f"comparison_{img_id}.png"), stacked)
+            cv2.imwrite(str(qual_dir / f"{qual_tag}_{img_id}.png"), stacked)
 
     # Compute final tables
     summary_report = {"pipelines": {}, "ablation_box_filtering": {}}
@@ -252,9 +289,17 @@ def main() -> None:
     print("FINAL EVALUATION SUMMARY (COMMON PROTOCOL)")
     print("=" * 85)
 
+    from src.evaluation.depth_metrics import compute_depth_errors
+
     for p_key, pipe in pipelines.items():
         det_metrics = evaluate_detection_metrics(preds_by_pipe[p_key], all_gts_per_frame)
-        pix_metrics = evaluate_pixel_level_depth(depth_maps_by_pipe[p_key], gt_depths_per_frame)
+        if valid_pred_px_by_pipe[p_key]:
+            pix_metrics = compute_depth_errors(
+                np.concatenate(valid_pred_px_by_pipe[p_key]),
+                np.concatenate(valid_gt_px_by_pipe[p_key]),
+            )
+        else:
+            pix_metrics = {"AbsRel": float("nan"), "RMSE": float("nan"), "Delta1": float("nan"), "Count": 0}
         obj_metrics = evaluate_object_level_distance(matches_by_pipe[p_key])
         mean_ms = float(np.mean(latencies_by_pipe[p_key])) if latencies_by_pipe[p_key] else 0.0
         fps = 1000.0 / max(1e-3, mean_ms)
@@ -288,33 +333,43 @@ def main() -> None:
         )
         print(f"  [Speed] Mean Latency: {mean_ms:.2f} ms/frame | Throughput: {fps:.2f} FPS")
 
-    print("\n" + "-" * 85)
-    print("ABLATION STUDY: BOUNDING BOX DEPTH FILTERING STRATEGIES (PIPELINE 1)")
-    print("-" * 85)
-    for strat in ablation_strategies:
-        ab_res = evaluate_object_level_distance(ablation_matches[strat])["All_Classes"]
-        summary_report["ablation_box_filtering"][strat] = ab_res
-        print(
-            f"  Strategy: {strat:<22} | AbsRel: {ab_res['AbsRel']:.4f} | "
-            f"RMSE: {ab_res['RMSE']:.3f}m | delta<1.25: {ab_res['Delta1']:.4f}"
-        )
+    for p_key, pipe in pipelines.items():
+        if pipe.depth_estimator is None:
+            continue
+        print("\n" + "-" * 85)
+        print(f"ABLATION STUDY: BOUNDING BOX DEPTH FILTERING STRATEGIES ({pipe.name.upper()})")
+        print("-" * 85)
+        summary_report["ablation_box_filtering"][p_key] = {}
+        for strat in ablation_strategies:
+            ab_res = evaluate_object_level_distance(ablation_matches[p_key][strat])["All_Classes"]
+            summary_report["ablation_box_filtering"][p_key][strat] = ab_res
+            print(
+                f"  Strategy: {strat:<22} | AbsRel: {ab_res['AbsRel']:.4f} | "
+                f"RMSE: {ab_res['RMSE']:.3f}m | delta<1.25: {ab_res['Delta1']:.4f}"
+            )
 
     # Save JSON report and error analysis plot
     if args.multi_seed_summary:
         seeds = eval_cfg["evaluation"].get("random_seeds", [42, 123, 999])
         multi_seed_stats = {}
+        target_prefixes = []
+        if "pipeline1" in pipelines:
+            target_prefixes.append("yolov10n")
+        if "pipeline2" in pipelines:
+            target_prefixes.append("yolov8n")
+
         print("\n" + "-" * 85)
         print(f"MULTI-SEED VARIABILITY SUMMARY (Seeds: {seeds}) -> Mean +/- Std")
         print("-" * 85)
-        for model_prefix in ["yolov10n", "yolov8n"]:
-            seed_maps = []
+        for model_prefix in target_prefixes:
+            per_seed_metrics = []
             for s in seeds:
                 ckpt_file = Path("checkpoints") / f"{model_prefix}_kitti_seed{s}.pt"
                 if not ckpt_file.exists():
                     continue
                 det_s = YoloDetector(weights_path=ckpt_file, fallback_pretrained=f"{model_prefix}.pt", device=args.device)
                 preds_s = []
-                for img_id in eval_ids:
+                for img_id in tqdm(eval_ids, desc=f"Evaluating {model_prefix} (Seed {s})"):
                     img_path = img_dir / f"{img_id}.png"
                     if not img_path.exists():
                         img_path = img_dir / f"{img_id}.jpg"
@@ -326,16 +381,33 @@ def main() -> None:
                         ObstaclePrediction(d.bbox, d.score, d.class_id, d.class_name, 10.0)
                         for d in dets
                     ])
-                m_s = evaluate_detection_metrics(preds_s, all_gts_per_frame)
-                seed_maps.append(m_s["mAP_All"]["AP@0.5"])
-            if seed_maps:
-                mean_ap = float(np.mean(seed_maps))
-                std_ap = float(np.std(seed_maps))
-                multi_seed_stats[model_prefix] = {"seeds_evaluated": len(seed_maps), "mAP@0.5_mean": mean_ap, "mAP@0.5_std": std_ap}
-                print(f"  {model_prefix:<12} ({len(seed_maps)} seeds) | mAP@0.5: {mean_ap:.4f} +/- {std_ap:.4f}")
+                per_seed_metrics.append(evaluate_detection_metrics(preds_s, all_gts_per_frame))
+
+            if per_seed_metrics:
+                cls_summary = {}
+                print(f"\n  Model: {model_prefix} ({len(per_seed_metrics)} seeds evaluated)")
+                for cls_key in ["Car", "Pedestrian", "Cyclist", "mAP_All"]:
+                    ap50_vals = [m[cls_key]["AP@0.5"] for m in per_seed_metrics]
+                    ap95_vals = [m[cls_key]["AP@0.5:0.95"] for m in per_seed_metrics]
+                    cls_summary[cls_key] = {
+                        "AP@0.5_mean": float(np.mean(ap50_vals)),
+                        "AP@0.5_std": float(np.std(ap50_vals)),
+                        "AP@0.5:0.95_mean": float(np.mean(ap95_vals)),
+                        "AP@0.5:0.95_std": float(np.std(ap95_vals)),
+                        "per_seed_AP@0.5": ap50_vals,
+                    }
+                    print(
+                        f"    {cls_key:<12} | AP@0.5: {np.mean(ap50_vals):.4f} +/- {np.std(ap50_vals):.4f} | "
+                        f"AP@0.5:0.95: {np.mean(ap95_vals):.4f} +/- {np.std(ap95_vals):.4f}"
+                    )
+                multi_seed_stats[model_prefix] = {
+                    "seeds_evaluated": len(per_seed_metrics),
+                    "classes": cls_summary,
+                }
         summary_report["multi_seed_variability"] = multi_seed_stats
 
-    json_path = out_dir / f"evaluation_metrics_{args.split}.json"
+    tag_suffix = args.pipelines[0] if len(args.pipelines) == 1 else "all"
+    json_path = out_dir / f"evaluation_metrics_{tag_suffix}_{args.split}.json"
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(summary_report, f, indent=2)
 

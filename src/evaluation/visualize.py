@@ -17,35 +17,72 @@ CLASS_COLORS = {
 }
 
 
+def colorize_depth_map(
+    depth_map: np.ndarray,
+    max_vis_depth: float = 60.0,
+    title: str = "Predicted Metric Depth Map (Near=Warm, Far=Dark)",
+) -> np.ndarray:
+    """Converts a 2D metric depth map (meters) into a publication-ready inverse-depth colormap."""
+    inv_norm = 1.0 - np.clip(depth_map / max_vis_depth, 0.0, 1.0)
+    gray_u8 = (inv_norm * 255.0).astype(np.uint8)
+    colored = cv2.applyColorMap(gray_u8, cv2.COLORMAP_INFERNO)
+    if title:
+        cv2.rectangle(colored, (6, 6), (540, 34), (0, 0, 0), -1)
+        cv2.putText(
+            colored,
+            title,
+            (12, 26),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.60,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+    return colored
+
+
 def draw_obstacles_on_image(
     image_bgr: np.ndarray,
     output: PipelineOutput,
     title: str = "",
+    gt_objects: list | None = None,
 ) -> np.ndarray:
     """Draws 2D bounding boxes, class labels, and estimated distances (in meters) onto image."""
     vis = image_bgr.copy()
+
+    # Optionally draw thin ground-truth boxes in white/cyan for error analysis comparison
+    if gt_objects:
+        for g in gt_objects:
+            gx1, gy1, gx2, gy2 = [int(round(v)) for v in g.bbox]
+            cv2.rectangle(vis, (gx1, gy1), (gx2, gy2), (230, 230, 230), 1)
+
     for obs in output.obstacles:
         x1, y1, x2, y2 = [int(round(v)) for v in obs.bbox]
         color = CLASS_COLORS.get(obs.class_name, (0, 255, 255))
         cv2.rectangle(vis, (x1, y1), (x2, y2), color, 2)
         label = f"{obs.class_name} {obs.distance_m:.1f}m ({obs.score:.2f})"
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
+        ty = max(th + 6, y1 - 4)
+        cv2.rectangle(vis, (x1, ty - th - 4), (x1 + tw + 6, ty + 2), color, -1)
         cv2.putText(
             vis,
             label,
-            (x1, max(18, y1 - 6)),
+            (x1 + 3, ty - 2),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.5,
-            color,
-            2,
+            0.48,
+            (255, 255, 255),
+            1,
             cv2.LINE_AA,
         )
     if title:
+        header = f"{title} | {output.total_time_ms:.1f} ms ({1000.0 / max(1e-3, output.total_time_ms):.1f} FPS)"
+        cv2.rectangle(vis, (6, 6), (min(vis.shape[1] - 6, 620), 34), (0, 0, 0), -1)
         cv2.putText(
             vis,
-            f"{title} | {output.total_time_ms:.1f} ms ({1000.0 / max(1e-3, output.total_time_ms):.1f} FPS)",
+            header,
             (12, 26),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.65,
+            0.60,
             (255, 255, 255),
             2,
             cv2.LINE_AA,
