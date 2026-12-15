@@ -272,16 +272,16 @@ Fig.~\ref{fig:qualitative_success} presents representative qualitative compariso
 
 \begin{figure*}[t]
     \centering
-    \includegraphics[width=0.49\textwidth]{figures/mixed_ped_car_000228.png}
+    \includegraphics[width=0.49\textwidth]{figures/mixed_ped_car_000713.png}
     \hfill
     \includegraphics[width=0.49\textwidth]{figures/pedestrian_multi_000384.png}
-    \caption{Qualitative 3-pipeline comparisons on held-out test scenes: (left) mixed pedestrian--vehicle street scene (\texttt{000228}), and (right) multi-pedestrian sidewalk scene (\texttt{000384}). Pipeline~1 produces sharper metric depth maps and tighter pedestrian/vehicle boxes than Pipeline~2, while Pipeline~3 detects pedestrians only with higher false-positive clutter.}
+    \caption{Qualitative 3-pipeline comparisons on held-out test scenes: (left) mixed pedestrian--vehicle street scene (\texttt{000713}), and (right) multi-pedestrian sidewalk scene (\texttt{000384}). Each column stacks Pipeline~1 (RGB + Depth Anything V2 heatmap), Pipeline~2 (RGB + MiDaS heatmap), and Pipeline~3 (HOG+SVM). Pipeline~1 produces sharper metric depth maps and tighter obstacle boxes than Pipeline~2, while Pipeline~3 detects pedestrians only with higher false-positive clutter.}
     \label{fig:qualitative_success}
 \end{figure*}
 
 \begin{figure*}[t]
     \centering
-    \includegraphics[width=0.72\textwidth]{figures/challenging_occluded_000598.png}
+    \includegraphics[width=0.52\textwidth]{figures/challenging_occluded_000598.png}
     \caption{Challenging failure-case analysis (\texttt{000598}, thin white boxes indicate ground-truth annotations): partially occluded and distant pedestrians behind vehicles cause missed detections and depth bias toward foreground occluders.}
     \label{fig:qualitative_failure}
 \end{figure*}
