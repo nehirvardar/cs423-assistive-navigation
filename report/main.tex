@@ -127,49 +127,50 @@ Raw 2D bounding boxes include background pixels (sky, road, or walls) around the
 Deep detector fine-tuning (6 YOLO runs across 3 random seeds for \texttt{YOLOv10-Nano} and \texttt{YOLOv8-Nano}) was executed on Google Colab using an NVIDIA A100 GPU ($\sim$15--20 minutes per 60-epoch seed at \texttt{imgsz=1280}, totaling $\sim$2 hours of GPU compute). The classical HOG+SVM baseline trained in $\sim$3 minutes on CPU. For fair hardware comparison, all three pipelines were benchmarked end-to-end on the exact same \textbf{NVIDIA Tesla T4 GPU} (20 warm-up iterations followed by 100 CUDA-synchronized timed runs via \texttt{05\_benchmark\_speed.py}). Detection accuracy is measured using COCO-style 101-point interpolated AP at $\text{IoU}=0.5$ and $\text{IoU}=0.5{:}0.95$. Pixel-level depth is evaluated on all 27,275,374 valid LiDAR returns using AbsRel, RMSE (m), and threshold accuracy $\delta_1 = \text{\% of pixels with } \max(\hat{d}/d, d/\hat{d}) < 1.25$. System-level object distance error is computed strictly on predicted boxes matched to same-class ground-truth boxes at $\text{IoU} \ge 0.5$.
 
 \subsection{Object Detection Comparison (Multi-Seed Variability)}
-Table~\ref{tab:detection} summarizes test-set detection accuracy across three random seeds ($42, 123, 999$). \texttt{YOLOv10-Nano} consistently outperforms \texttt{YOLOv8-Nano} across every class, achieving $0.6243 \pm 0.0080$ overall mAP@0.5 vs.\ $0.5967 \pm 0.0227$ for \texttt{YOLOv8-Nano}, with nearly $3\times$ lower cross-seed standard deviation. Both detectors excel on \texttt{Car} ($\sim$0.84 AP@0.5), whereas \texttt{Pedestrian} ($\sim$0.54) and \texttt{Cyclist} ($0.483$ vs.\ $0.411$) remain harder due to smaller pixel footprints, occlusion, and dataset imbalance.
+Table~\ref{tab:detection} summarizes test-set detection accuracy across all three detectors (three random seeds $42, 123, 999$ for YOLO; deterministic seed~42 for HOG+SVM). \texttt{YOLOv10-Nano} consistently outperforms \texttt{YOLOv8-Nano} across every class, achieving $0.6243 \pm 0.0080$ overall mAP@0.5 vs.\ $0.5967 \pm 0.0227$ for \texttt{YOLOv8-Nano}, with nearly $3\times$ lower cross-seed standard deviation. On the \texttt{Pedestrian} class, both deep detectors more than double the classical \texttt{HOG+SVM} baseline ($0.546$ and $0.538$ vs.\ $0.231$ AP@0.5). Both YOLO detectors excel on \texttt{Car} ($\sim$0.84 AP@0.5), whereas \texttt{Pedestrian} ($\sim$0.54) and \texttt{Cyclist} ($0.483$ vs.\ $0.411$) remain harder due to smaller pixel footprints, occlusion, and dataset imbalance.
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
-\caption{Test-Set Object Detection Accuracy (1,431 Frames, 3 Seeds: 42, 123, 999; Mean $\pm$ Std).}
+\caption{Test-Set Object Detection Accuracy Across All Three Pipelines (1,431 Frames; YOLO: 3 Seeds Mean $\pm$ Std, HOG+SVM: Seed 42).}
 \label{tab:detection}
-\setlength{\tabcolsep}{3.5pt}
-\begin{tabular}{@{}lcccc@{}}
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}lcccccc@{}}
 \toprule
-\multirow{2}{*}{\textbf{Class}} & \multicolumn{2}{c}{\textbf{YOLOv10-Nano (P1)}} & \multicolumn{2}{c}{\textbf{YOLOv8-Nano (P2)}} \\
-\cmidrule(lr){2-3} \cmidrule(lr){4-5}
- & \textbf{AP@0.5} & \textbf{AP@0.5:0.95} & \textbf{AP@0.5} & \textbf{AP@0.5:0.95} \\
+\multirow{2}{*}{\textbf{Class}} & \multicolumn{2}{c}{\textbf{YOLOv10-Nano (P1)}} & \multicolumn{2}{c}{\textbf{YOLOv8-Nano (P2)}} & \multicolumn{2}{c}{\textbf{HOG+SVM (P3)*}} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}
+ & \textbf{AP@0.5} & \textbf{AP@0.5:0.95} & \textbf{AP@0.5} & \textbf{AP@0.5:0.95} & \textbf{AP@0.5} & \textbf{AP@0.5:0.95} \\
 \midrule
-Car        & \textbf{0.843 $\pm$ 0.007} & \textbf{0.657 $\pm$ 0.008} & 0.841 $\pm$ 0.014 & 0.642 $\pm$ 0.011 \\
-Pedestrian & \textbf{0.546 $\pm$ 0.023} & \textbf{0.321 $\pm$ 0.016} & 0.538 $\pm$ 0.019 & 0.301 $\pm$ 0.019 \\
-Cyclist    & \textbf{0.483 $\pm$ 0.007} & \textbf{0.283 $\pm$ 0.013} & 0.411 $\pm$ 0.044 & 0.252 $\pm$ 0.035 \\
+Car        & \textbf{0.843 $\pm$ 0.007} & \textbf{0.657 $\pm$ 0.008} & 0.841 $\pm$ 0.014 & 0.642 $\pm$ 0.011 & -- & -- \\
+Pedestrian & \textbf{0.546 $\pm$ 0.023} & \textbf{0.321 $\pm$ 0.016} & 0.538 $\pm$ 0.019 & 0.301 $\pm$ 0.019 & 0.231 & 0.094 \\
+Cyclist    & \textbf{0.483 $\pm$ 0.007} & \textbf{0.283 $\pm$ 0.013} & 0.411 $\pm$ 0.044 & 0.252 $\pm$ 0.035 & -- & -- \\
 \midrule
-\textbf{mAP (All)} & \textbf{0.624 $\pm$ 0.008} & \textbf{0.420 $\pm$ 0.007} & 0.597 $\pm$ 0.023 & 0.398 $\pm$ 0.019 \\
+\textbf{mAP (All)} & \textbf{0.624 $\pm$ 0.008} & \textbf{0.420 $\pm$ 0.007} & 0.597 $\pm$ 0.023 & 0.398 $\pm$ 0.019 & -- & -- \\
 \bottomrule
+\multicolumn{7}{l}{\footnotesize *Classical Dalal--Triggs HOG+SVM is trained strictly for the \texttt{Pedestrian} class (\texttt{hog\_upscale=2.0}, 4-round hard negative mining).}
 \end{tabular}
-\end{table}
+\end{table*}
 
 \subsection{Monocular Depth and Object-Distance Accuracy}
 Table~\ref{tab:depth_object} compares pixel-level LiDAR depth and matched object-level distance accuracy (Seed~42 checkpoints with \texttt{center\_crop\_median}). Even though MiDaS Small is aligned per-image against ground-truth LiDAR depth, Depth Anything V2 Metric Outdoor achieves \textbf{64.7\% lower pixel-level AbsRel} ($0.1392$ vs.\ $0.3942$), \textbf{41.3\% lower pixel RMSE} ($5.336$\,m vs.\ $9.086$\,m), and nearly double the $\delta_1$ accuracy ($80.6\%$ vs.\ $40.9\%$). On matched obstacles (5,478 objects for P1; 5,395 for P2), Pipeline~1 reduces overall object-distance AbsRel by \textbf{64.4\%} ($0.1311$ vs.\ $0.3681$) and RMSE by \textbf{55.0\%} ($4.498$\,m vs.\ $10.000$\,m), exceeding our proposal's $\ge 10\%$ AbsRel improvement criterion by a wide margin.
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
 \caption{Pixel-Level Depth (27.3M LiDAR Pixels) and Object-Level Distance Error ($\text{IoU} \ge 0.5$) on the Test Split.}
 \label{tab:depth_object}
-\setlength{\tabcolsep}{3.5pt}
+\setlength{\tabcolsep}{8pt}
 \begin{tabular}{@{}llccc@{}}
 \toprule
 \textbf{Evaluation Level} & \textbf{Pipeline} & \textbf{AbsRel $\downarrow$} & \textbf{RMSE (m) $\downarrow$} & \textbf{$\delta < 1.25$ $\uparrow$} \\
 \midrule
-\multirow{2}{*}{Pixel Depth (LiDAR)} & P1: DA-V2 Metric & \textbf{0.139} & \textbf{5.336} & \textbf{0.806} \\
- & P2: MiDaS Aligned* & 0.394 & 9.086 & 0.409 \\
+\multirow{2}{*}{Pixel Depth (LiDAR)} & P1: Depth Anything V2 Metric & \textbf{0.139} & \textbf{5.336} & \textbf{0.806} \\
+ & P2: MiDaS Small Aligned* & 0.394 & 9.086 & 0.409 \\
 \midrule
 \multirow{2}{*}{Object: Car} & P1 ($N=5007$) & \textbf{0.118} & \textbf{4.408} & \textbf{0.896} \\
  & P2 ($N=4939$) & 0.360 & 10.235 & 0.426 \\
 \midrule
 \multirow{3}{*}{Object: Pedestrian} & P1 ($N=297$) & 0.271 & 3.524 & 0.485 \\
  & P2 ($N=320$) & 0.502 & 7.279 & 0.291 \\
- & P3: HOG+Pinhole ($N=361$)$^\dagger$ & \textbf{0.131} & \textbf{2.740} & \textbf{0.856} \\
+ & P3: HOG+SVM + Pinhole ($N=361$)$^\dagger$ & \textbf{0.131} & \textbf{2.740} & \textbf{0.856} \\
 \midrule
 \multirow{2}{*}{Object: Cyclist} & P1 ($N=174$) & \textbf{0.273} & 7.527 & 0.448 \\
  & P2 ($N=136$) & 0.355 & \textbf{6.154} & \textbf{0.456} \\
@@ -180,7 +181,7 @@ Table~\ref{tab:depth_object} compares pixel-level LiDAR depth and matched object
 \multicolumn{5}{l}{\footnotesize *MiDaS receives per-image ground-truth LiDAR scale-shift alignment.}\\
 \multicolumn{5}{l}{\footnotesize $^\dagger$P3 keeps all positive-margin windows (high recall, many false alarms; AP@0.5 = 0.231).}
 \end{tabular}
-\end{table}
+\end{table*}
 
 \subsection{Pedestrian-Only Comparison and Runtime Benchmark}
 \label{sec:ped_fps}
@@ -214,7 +215,7 @@ Training YOLOv10-Nano at the default \texttt{imgsz=640} squashes KITTI's $1242 \
 \centering
 \caption{Ablation 1: Input Resolution \& Training Schedule on YOLOv10-Nano (Fixed Seed = 42, Test Split).}
 \label{tab:ablation_res}
-\setlength{\tabcolsep}{3.5pt}
+\resizebox{\columnwidth}{!}{%
 \begin{tabular}{@{}lccccc@{}}
 \toprule
 \textbf{Configuration} & \textbf{Car AP50} & \textbf{Ped AP50} & \textbf{Cyc AP50} & \textbf{mAP@0.5} & \textbf{Det FPS} \\
@@ -222,7 +223,8 @@ Training YOLOv10-Nano at the default \texttt{imgsz=640} squashes KITTI's $1242 \
 640\,px (Baseline) & 0.791 & 0.520 & 0.307 & 0.539 & \textbf{78.0} \\
 \textbf{1280\,px + CosLR} & \textbf{0.844} & \textbf{0.528} & \textbf{0.474} & \textbf{0.615} & 74.7 \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \subsubsection{Bounding-Box Background Depth Filtering}
@@ -232,7 +234,7 @@ Table~\ref{tab:ablation_bbox} compares our three bounding-box distance extractio
 \centering
 \caption{Ablation 2: Bounding-Box Depth Aggregation Strategies (All Matched Objects, Test Split).}
 \label{tab:ablation_bbox}
-\setlength{\tabcolsep}{4pt}
+\resizebox{\columnwidth}{!}{%
 \begin{tabular}{@{}llccc@{}}
 \toprule
 \textbf{Pipeline} & \textbf{Box Strategy} & \textbf{AbsRel $\downarrow$} & \textbf{RMSE (m) $\downarrow$} & \textbf{$\delta_1$ $\uparrow$} \\
@@ -245,7 +247,8 @@ Table~\ref{tab:ablation_bbox} compares our three bounding-box distance extractio
  & \texttt{center\_crop\_median} & 0.368 & 10.000 & 0.419 \\
  & \textbf{\texttt{trimmed\_lower\_median}} & \textbf{0.349} & \textbf{9.826} & \textbf{0.434} \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \subsection{Qualitative Visualizations and Failure-Case Analysis}
