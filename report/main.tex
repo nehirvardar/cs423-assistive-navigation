@@ -14,8 +14,7 @@
 
 \title{Monocular Obstacle Detection and Distance Estimation for Assistive Navigation}
 
-\author{Esma Nehir Vardar, Ali Raza Mustafa, and Emirhan Tarlaba\c{s}\i%
-\thanks{All authors are with the Department of Computer Science, \"{O}zye\u{g}in University, Istanbul, Turkey (CS 423 Computer Vision, Fall 2026, Track A). Student IDs: S040236, S026665, S033747.}}
+\author{Esma Nehir Vardar, Ali Raza Mustafa, and Emirhan Tarlaba\c{s}\i}
 
 \markboth{CS 423 Computer Vision -- Fall 2026 Term Project (Track A)}%
 {Vardar \MakeLowercase{\textit{et al.}}: Monocular Obstacle Detection and Distance Estimation for Assistive Navigation}
@@ -26,7 +25,7 @@
 % 2. ABSTRACT (<= 200 words)
 % ==============================================================================
 \begin{abstract}
-Assistive navigation for visually impaired individuals requires identifying surrounding obstacles and estimating their metric distances reliably without bulky or expensive depth sensors. In this study, we investigate single-RGB-camera obstacle detection and distance estimation on the KITTI benchmark under a unified, zero-leakage drive-sequence evaluation protocol. We compare three complete pipelines: (1) our main pipeline combining fine-tuned YOLOv10-Nano with the zero-shot metric outdoor checkpoint of Depth Anything V2; (2) a secondary pipeline pairing fine-tuned YOLOv8-Nano with MiDaS Small aligned per-image to ground-truth LiDAR depth via least-squares scale-and-shift fitting; and (3) a classical baseline using Dalal and Triggs HOG+SVM pedestrian detection (with 4-round hard negative mining and $2\times$ upscaling) paired with pinhole-geometry distance estimation. Across three random seeds on the held-out test split (1,431 frames), YOLOv10-Nano achieves $0.624 \pm 0.008$ mAP@0.5 ($0.420 \pm 0.007$ mAP@0.5:0.95), outperforming YOLOv8-Nano ($0.597 \pm 0.023$) and more than doubling HOG+SVM pedestrian AP@0.5 ($0.546$ vs.\ $0.231$). Despite MiDaS receiving per-image ground-truth LiDAR alignment, Depth Anything V2 achieves 64.7\% lower pixel-level AbsRel ($0.139$ vs.\ $0.394$) and 64.4\% lower object-level AbsRel ($0.131$ vs.\ $0.368$). On an NVIDIA Tesla T4 GPU, Pipeline~2 runs in real time at $24.6$\,FPS while Pipeline~1 runs at $3.56$\,FPS ($14.8$\,FPS on an A100) and Pipeline~3 runs at $0.63$\,FPS on CPU, highlighting clear accuracy-latency trade-offs.
+Assistive navigation for visually impaired individuals requires identifying surrounding obstacles and estimating their metric distances without bulky depth sensors. We investigate single-RGB-camera obstacle detection and distance estimation on KITTI under a unified, zero-leakage drive-sequence protocol comparing three pipelines: (1) fine-tuned YOLOv10-Nano with zero-shot metric Depth Anything V2; (2) fine-tuned YOLOv8-Nano with MiDaS Small aligned per-image to ground-truth LiDAR depth via least-squares scale-and-shift fitting; and (3) a classical Dalal--Triggs HOG+SVM pedestrian detector (4-round hard negative mining, $2\times$ upscaling) with pinhole-geometry distance. Across three seeds on the held-out test split (1,431 frames), YOLOv10-Nano reaches $0.624 \pm 0.008$ mAP@0.5 ($0.420 \pm 0.007$ mAP@0.5:0.95), outperforming YOLOv8-Nano ($0.597 \pm 0.023$) and more than doubling HOG+SVM pedestrian AP@0.5 ($0.546$ vs.\ $0.231$). Despite MiDaS receiving oracle LiDAR alignment, Depth Anything V2 achieves 64.7\% lower pixel AbsRel ($0.139$ vs.\ $0.394$) and 64.4\% lower object AbsRel ($0.131$ vs.\ $0.368$). On an NVIDIA Tesla T4, Pipeline~2 runs at $24.6$\,FPS versus $3.56$\,FPS for Pipeline~1 ($14.8$\,FPS on A100) and $0.63$\,FPS for Pipeline~3, demonstrating a clear accuracy--latency trade-off.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -87,7 +86,7 @@ KITTI is publicly released under the Creative Commons Attribution-NonCommercial-
 % 6. METHODS
 % ==============================================================================
 \section{Methods}
-We implement all three pipelines inside a unified modular codebase (Fig.~\ref{fig:architecture}) so that data loading, LiDAR projection, IoU matching, and metric computation are identical across methods.
+We implement all three pipelines inside a unified modular codebase (Fig.~\ref{fig:architecture}) so that data loading, LiDAR projection, IoU matching, and metric computation are identical across methods. \textbf{Code Attribution:} We reuse official pretrained model interfaces from Ultralytics (\texttt{YOLOv8n}/\texttt{YOLOv10n})~\cite{wang2024yolov10,jocher2023yolov8,ultralytics2024docs}, Hugging Face Transformers (\texttt{Depth Anything V2})~\cite{yang2024depthanythingv2}, PyTorch Hub (\texttt{MiDaS})~\cite{ranftl2022midas}, OpenCV (\texttt{HOGDescriptor}), and scikit-learn (\texttt{LinearSVC}); all data-preparation scripts (drive-sequence splitting, 3D-to-2D LiDAR projection, YOLO label conversion), custom HOG+SVM multi-round mining and NMS, per-image least-squares LiDAR alignment, pinhole geometry, bounding-box depth filtering, unified evaluation metrics, and benchmarking scripts were written by our team.
 
 \begin{figure*}[t]
     \centering
@@ -306,11 +305,10 @@ Our experiments demonstrate that coupling a lightweight NMS-free detector (\text
 % ==============================================================================
 \section{Contribution Statement}
 \begin{itemize}
-    \item \textbf{Esma Nehir Vardar (S040236):} Repository architecture, drive-sequence split and LiDAR projection pipeline, Pipeline~1 (\texttt{YOLOv10-Nano} 3-seed training and \texttt{Depth Anything V2} integration), resolution and bounding-box filtering ablations, and report drafting.
-    \item \textbf{Ali Raza Mustafa (S026665):} Pipeline~2 (\texttt{YOLOv8-Nano} 3-seed fine-tuning and \texttt{MiDaS Small} per-image LiDAR scale-shift alignment), comparative depth error analysis, and report sections.
-    \item \textbf{Emirhan Tarlaba\c{s}\i{} (S033747):} Pipeline~3 classical baseline (\texttt{HOG+SVM} pedestrian detector with hard negative mining and pinhole-geometry distance model), unified single-GPU latency/FPS benchmarking, and failure-case analysis.
+    \item \textbf{Esma Nehir Vardar (S040236):} Literature review, repository architecture, KITTI drive-sequence splitting and LiDAR-to-image depth projection, Pipeline~1 (\texttt{YOLOv10-Nano} 3-seed fine-tuning and \texttt{Depth Anything V2} metric depth setup), resolution and bounding-box filtering ablations, unified evaluation, and report writing.
+    \item \textbf{Ali Raza Mustafa (S026665):} Pipeline~2 (\texttt{YOLOv8-Nano} 3-seed fine-tuning, \texttt{MiDaS Small} per-image LiDAR scale-shift alignment, and test evaluation), detector--depth integration, comparative depth error analysis, and report writing.
+    \item \textbf{Emirhan Tarlaba\c{s}\i{} (S033747):} Literature review, KITTI split verification, Pipeline~3 classical baseline (\texttt{HOG+SVM} pedestrian detector with 4-round hard negative mining, $2\times$ upscaling, raw-window NMS, and pinhole-geometry distance estimation), val/test pedestrian distribution analysis, single-GPU speed benchmarking, failure-case analysis, and report writing.
 \end{itemize}
-\textit{[Note: Review and adjust individual contribution lines before final submission to reflect exact team workload.]}
 
 % ==============================================================================
 % 10. ACKNOWLEDGEMENT OF AI TOOL USE
