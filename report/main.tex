@@ -183,7 +183,7 @@ Table~\ref{tab:depth_object} compares pixel-level LiDAR depth and matched object
 \midrule
 \multirow{3}{*}{Object: Pedestrian} & P1 ($N=297$) & 0.271 & 3.524 & 0.485 \\
  & P2 ($N=320$) & 0.502 & 7.279 & 0.291 \\
- & P3: HOG+SVM + Pinhole ($N=360$)$^\dagger$ & \textbf{0.131} & \textbf{2.802} & \textbf{0.853} \\
+ & P3: HOG+SVM + Pinhole ($N=361$)$^\dagger$ & \textbf{0.131} & \textbf{2.739} & \textbf{0.856} \\
 \midrule
 \multirow{2}{*}{Object: Cyclist} & P1 ($N=174$) & \textbf{0.273} & 7.527 & 0.448 \\
  & P2 ($N=136$) & 0.355 & \textbf{6.154} & \textbf{0.456} \\
@@ -200,7 +200,7 @@ Table~\ref{tab:depth_object} compares pixel-level LiDAR depth and matched object
 \label{sec:ped_fps}
 Table~\ref{tab:pedestrian_fps} presents the fair pedestrian-only comparison and runtime breakdown across all three pipelines.
 
-\textbf{Detection Quality vs.\ Pinhole Geometry Trade-off:} On the \texttt{Pedestrian} class (535 labeled test instances), \texttt{YOLOv10-Nano} ($0.546$ AP@0.5, $0.321$ AP@0.5:0.95) and \texttt{YOLOv8-Nano} ($0.538$ AP@0.5, $0.301$ AP@0.5:0.95) outperform the improved \texttt{HOG+SVM} baseline ($0.231$ AP@0.5, $0.094$ AP@0.5:0.95) by \textbf{2.36$\times$} in AP@0.5 and \textbf{3.4$\times$} in AP@0.5:0.95. Notably, HOG+SVM matches $N=361$ pedestrians on the test split and achieves a lower conditional distance error ($0.131$ AbsRel, $2.74$\,m RMSE, $85.6\%$ $\delta_1$) than Pipeline~1 ($0.271$ AbsRel, $3.524$\,m RMSE) on matched pedestrians. Two dataset and algorithmic factors explain this result: (1) our test split is noticeably easier for HOG+Pinhole than the validation split---median pedestrian height is $89$\,px with 67\% unoccluded in \texttt{test} vs.\ $55$\,px with 45\% unoccluded in \texttt{val} (where HOG+SVM drops to $0.069$ AP@0.5), meaning most matched test pedestrians are full-height adults that closely satisfy the $H=1.70$\,m pinhole prior; and (2) HOG+SVM retains every window with a positive SVM margin, producing high recall at the expense of severe false-alarm rates (limiting AP@0.5 to $0.231$), whereas slender pedestrian silhouettes allow background depth leakage into monocular depth bounding boxes for P1 and P2.
+\textbf{Detection Quality vs.\ Pinhole Geometry Trade-off:} On the \texttt{Pedestrian} class (535 labeled test instances), \texttt{YOLOv10-Nano} ($0.546$ AP@0.5, $0.321$ AP@0.5:0.95) and \texttt{YOLOv8-Nano} ($0.538$ AP@0.5, $0.301$ AP@0.5:0.95) outperform the improved \texttt{HOG+SVM} baseline ($0.231$ AP@0.5, $0.094$ AP@0.5:0.95) by \textbf{2.36$\times$} in AP@0.5 and \textbf{3.4$\times$} in AP@0.5:0.95. Notably, HOG+SVM matches $N=361$ pedestrians on the test split and achieves a lower conditional distance error ($0.131$ AbsRel, $2.739$\,m RMSE, $85.6\%$ $\delta_1$) than Pipeline~1 ($0.271$ AbsRel, $3.524$\,m RMSE) on matched pedestrians. Two dataset and algorithmic factors explain this result: (1) our test split is noticeably easier for HOG+Pinhole than the validation split---median pedestrian height is $89$\,px with 67\% unoccluded in \texttt{test} vs.\ $55$\,px with 45\% unoccluded in \texttt{val} (where HOG+SVM drops to $0.069$ AP@0.5), meaning most matched test pedestrians are full-height adults that closely satisfy the $H=1.70$\,m pinhole prior; and (2) HOG+SVM retains every window with a positive SVM margin, producing high recall at the expense of severe false-alarm rates (limiting AP@0.5 to $0.231$), whereas slender pedestrian silhouettes allow background depth leakage into monocular depth bounding boxes for P1 and P2.
 
 \textbf{Runtime Bottleneck Analysis:} Table~\ref{tab:pedestrian_fps} isolates detector and depth runtimes on an NVIDIA Tesla T4 GPU (20 warm-up iterations, 100 synchronized runs). Both YOLO detectors run well above real time ($13.8$\,ms for YOLOv10n; $10.6$\,ms for YOLOv8n). However, \texttt{Depth Anything V2} ViT-Small in unoptimized FP32 PyTorch takes $267.2$\,ms (95.0\% of Pipeline~1's latency), limiting Pipeline~1 to $3.56$\,FPS on T4 ($14.83$\,FPS on A100). Conversely, the lightweight CNN-based \texttt{MiDaS Small} takes only $29.9$\,ms, enabling Pipeline~2 to reach $24.61$\,FPS on T4 ($28.43$\,FPS on A100), exceeding our $15$\,FPS target. With $2\times$ image upscaling (\texttt{hog\_upscale=2.0}, $4\times$ more pixels to scan), classical \texttt{HOG+SVM} is the slowest pipeline overall at $1{,}588.8$\,ms/frame ($0.63$\,FPS on CPU), even though pinhole math takes $0.003$\,ms.
 
@@ -215,7 +215,7 @@ Table~\ref{tab:pedestrian_fps} presents the fair pedestrian-only comparison and 
 \midrule
 P1: YOLOv10n + DA-V2 Metric & \textbf{0.546} & \textbf{0.321} & 297 & 0.271 & 3.524\,m & 13.8 / 267.2 & 3.56 / 14.83 \\
 P2: YOLOv8n + MiDaS Aligned & 0.538 & 0.301 & 320 & 0.502 & 7.279\,m & \textbf{10.6} / 29.9 & \textbf{24.61} / \textbf{28.43} \\
-P3: HOG+SVM + Pinhole       & 0.231 & 0.095 & 360$^\dagger$ & \textbf{0.131}$^\dagger$ & \textbf{2.802\,m}$^\dagger$ & 1588.8 / \textbf{0.003} & 0.63 (CPU) / -- \\
+P3: HOG+SVM + Pinhole       & 0.231 & 0.094 & 361$^\dagger$ & \textbf{0.131}$^\dagger$ & \textbf{2.739\,m}$^\dagger$ & 1588.8 / \textbf{0.003} & 0.63 (CPU) / -- \\
 \bottomrule
 \multicolumn{8}{l}{\footnotesize $^\dagger$P3 retains all positive-margin windows (many false alarms) and benefits from 67\% unoccluded full-height test pedestrians.}
 \end{tabular}%
